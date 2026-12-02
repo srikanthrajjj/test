@@ -19,9 +19,10 @@ android {
 
     // Release key comes from GitHub secrets (never stored in the repo).
     def ks = System.getenv('TRACEAR_KEYSTORE_FILE')
+    def hasKey = ks != null && new File(ks).exists()
     signingConfigs {
         release {
-            if (ks != null && new File(ks).exists()) {
+            if (hasKey) {
                 storeFile file(ks)
                 storePassword System.getenv('TRACEAR_KEYSTORE_PASSWORD')
                 keyAlias System.getenv('TRACEAR_KEY_ALIAS')
@@ -33,7 +34,7 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig (ks != null && new File(ks).exists()) ? signingConfigs.release : signingConfigs.debug
+            signingConfig = hasKey ? signingConfigs.release : signingConfigs.debug
         }
     }
 
