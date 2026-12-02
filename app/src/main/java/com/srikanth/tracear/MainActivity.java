@@ -100,7 +100,8 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
     private final Paint sketchPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private final Paint candFill = new Paint(Paint.ANTI_ALIAS_FLAG), candLine = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float[] cornersTmp = new float[8];
-    private final Matrix lastWarp = new Matrix();
+    private final Matrix lastWarp = new Matrix(), unitMap = new Matrix();
+    private volatile float sizeFrac = 0.94f;
     private Bitmap lastWarpSketch;
     private boolean haveLastWarp = false;
 
@@ -174,6 +175,7 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         panel.setPadding(dp(12), dp(12), dp(12), dp(12));
         panel.setBackground(topRounded(0xD9101318));
         panel.addView(slider("See-through", 55, p -> sketchAlpha = Math.round(30 + p / 100f * 225)));
+        panel.addView(slider("Size", 91, p -> sizeFrac = 0.3f + p / 100f * 0.7f));
 
         LinearLayout r1 = new LinearLayout(this);
         r1.setPadding(0, dp(8), 0, 0);
@@ -335,13 +337,23 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
             if (sk != null && haveQuad && st != ST_NONE) {
                 float bw = sk.getWidth(), bh = sk.getHeight();
                 float[] src = {0, 0, bw, 0, bw, bh, 0, bh};
-                float[] dst = new float[8];
+                float[] q = new float[8];
                 int t = turn;
                 for (int i = 0; i < 4; i++) {
                     int j = (i + t) % 4;
-                    dst[i * 2] = cornersTmp[j * 2] * m[0] + m[1];
-                    dst[i * 2 + 1] = cornersTmp[j * 2 + 1] * m[0] + m[2];
+                    q[i * 2] = cornersTmp[j * 2] * m[0] + m[1];
+                    q[i * 2 + 1] = cornersTmp[j * 2 + 1] * m[0] + m[2];
                 }
+                // Keep the sketch's own shape: fit it inside the paper, centred, no stretching
+                float wTop = len(q, 0, 1), wBot = len(q, 3, 2), hL = len(q, 0, 3), hR = len(q, 1, 2);
+                float paperAR = (hL + hR) / Math.max(1f, wTop + wBot);
+                float skAR = bh / bw;
+                float uw = Math.min(1f, paperAR / skAR) * sizeFrac;
+                float vh = uw * skAR / paperAR;
+                float u0 = (1 - uw) / 2, v0 = (1 - vh) / 2;
+                float[] dst = {u0, v0, u0 + uw, v0, u0 + uw, v0 + vh, u0, v0 + vh};
+                if (unitMap.setPolyToPoly(new float[]{0, 0, 1, 0, 1, 1, 0, 1}, 0, q, 0, 4)) unitMap.mapPoints(dst);
+                else dst = q;
                 boolean finite = true;
                 for (float v : dst) if (Float.isNaN(v) || Float.isInfinite(v)) finite = false;
                 boolean ok = finite && warp.setPolyToPoly(src, 0, dst, 0, 4);
@@ -358,6 +370,10 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         } finally {
             holder.unlockCanvasAndPost(c);
         }
+    }
+
+    private static float len(float[] q, int a, int b) {
+        return (float) Math.hypot(q[a * 2] - q[b * 2], q[a * 2 + 1] - q[b * 2 + 1]);
     }
 
     private Path quadPath(float[] q, float[] m) {

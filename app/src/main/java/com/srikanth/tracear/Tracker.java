@@ -6,6 +6,7 @@ import org.opencv.core.CvType;
 import org.opencv.core.Mat;
 import org.opencv.core.MatOfByte;
 import org.opencv.core.MatOfFloat;
+import org.opencv.core.MatOfInt;
 import org.opencv.core.MatOfPoint;
 import org.opencv.core.MatOfPoint2f;
 import org.opencv.core.Point;
@@ -16,15 +17,18 @@ import org.opencv.imgproc.Imgproc;
 import org.opencv.video.Video;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
- * Keeps 4 corners (in tracking-image pixels) stuck to a flat surface.
+ * Keeps 4 corners (in tracking-image pixels) on a flat surface.
  *
- * SEARCH: looks for a paper / taped rectangle and reports it; auto-locks once it is steady.
- * TRACK:  every frame predicts the corners with optical flow, then snaps them to the real
- *         paper edges when it can see them. Smoothed with a One Euro filter (low jitter when
- *         still, low lag when moving).
+ * SEARCH: finds the paper (two detectors + straight-line corner fitting), shows a steady
+ *         preview, and auto-locks once it has been stable for a moment.
+ * TRACK:  "smart still" behaviour.
+ *         - Phone still  -> corners frozen. Nothing moves, nothing flickers.
+ *         - Phone moving -> corners follow the camera motion (optical flow + homography).
+ *         - Phone stops  -> one gentle re-fit to the real paper edges, then frozen again.
  */
 public class Tracker {
 
@@ -40,46 +44,45 @@ public class Tracker {
     private volatile boolean frozen = false;
 
     // Shared with UI thread (guarded by this)
-    private final float[] shown = new float[8];      // smoothed corners, TL TR BR BL
+    private final float[] shown = new float[8];      // TL TR BR BL
     private boolean hasCorners = false;
-    private final float[] candidate = new float[8];  // live detection while searching
+    private final float[] candidate = new float[8];
     private boolean hasCandidate = false;
     private int imgW, imgH;
     private boolean pendingReset = false;
 
-    // Tracking state (analysis thread only)
+    // Analysis thread only
     private final Point[] raw = new Point[4];
+    private Point[] target;          // re-fit animation target
     private Mat prevGray;
     private MatOfPoint2f prevPts;
-    private int stableCount = 0;
-    private Point[] lastDetect;
-    private final OneEuro[] filters = new OneEuro[8];
-    private long lastTimeNs = 0;
     private int frameNo = 0;
-    private int lostFrames = 0;
+    private int stillFrames = 0;
+    private boolean refitDone = true;
     private String lastStatus = "";
 
-    public Tracker(Listener l) {
-        listener = l;
-        for (int i = 0; i < 8; i++) filters[i] = new OneEuro(0.8, 0.03, 1.0);
-    }
+    // Search smoothing
+    private Point[] candAvg;
+    private int candStable = 0, candMissing = 0;
 
-    // ---------------- API (any thread) ----------------
+    public Tracker(Listener l) { listener = l; }
+
+    // ---------------- API ----------------
     public int getMode() { return mode; }
 
-    public void setFrozen(boolean f) {
-        frozen = f;
-        if (!f) { pendingReset = true; lastStatus = ""; }
+    public synchronized void setMode(int m) {
+        mode = m;
+        candAvg = null;
+        candStable = 0;
+        candMissing = 0;
+        hasCandidate = false;
+        pendingReset = true;
+        lastStatus = "";
     }
 
-    public void setMode(int m) {
-        synchronized (this) {
-            mode = m;
-            stableCount = 0;
-            lastDetect = null;
-            hasCandidate = false;
-            pendingReset = true;
-        }
+    public synchronized void setFrozen(boolean f) {
+        frozen = f;
+        if (!f) pendingReset = true;
         lastStatus = "";
     }
 
@@ -95,7 +98,6 @@ public class Tracker {
         return true;
     }
 
-    /** Manual placement from the UI. */
     public synchronized void setCorners(float[] c) {
         System.arraycopy(c, 0, shown, 0, 8);
         hasCorners = true;
@@ -104,7 +106,7 @@ public class Tracker {
 
     public synchronized int[] imageSize() { return imgW == 0 ? null : new int[]{imgW, imgH}; }
 
-    // ---------------- per frame (analysis thread) ----------------
+    // ---------------- per frame ----------------
     public void onFrame(Mat gray) {
         boolean reset;
         synchronized (this) {
@@ -116,22 +118,17 @@ public class Tracker {
                 for (int i = 0; i < 4; i++) raw[i] = new Point(shown[i * 2], shown[i * 2 + 1]);
             }
         }
-        long now = System.nanoTime();
-        double dt = lastTimeNs == 0 ? 1 / 30.0 : Math.max(1e-3, (now - lastTimeNs) / 1e9);
-        lastTimeNs = now;
         frameNo++;
-
         if (reset) {
-            for (OneEuro f : filters) f.reset();
-            releaseFlow();
+            prevPts = null;
+            target = null;
+            stillFrames = 0;
+            refitDone = true;
         }
 
         int m = mode;
-        if (m == SEARCH) {
-            search(gray);
-        } else if (m == TRACK && raw[0] != null) {
-            track(gray, dt);
-        }
+        if (m == SEARCH) search(gray);
+        else if (m == TRACK && raw[0] != null) track(gray);
 
         if (prevGray == null) prevGray = new Mat();
         gray.copyTo(prevGray);
@@ -139,36 +136,47 @@ public class Tracker {
 
     // ---------------- search + auto lock ----------------
     private void search(Mat gray) {
-        List<Point[]> quads = detectQuads(gray, 0.05);
         Point[] best = null;
-        double bestArea = 0;
-        for (Point[] q : quads) {
+        double bestScore = 0;
+        for (Point[] q : findPapers(gray, 0.06)) {
             if (!wellInside(q)) continue;
-            double a = area(q);
-            if (a > bestArea) { bestArea = a; best = q; }
+            double score = area(q);
+            if (candAvg != null) score /= (1 + meanDist(alignTo(q, candAvg), candAvg) / 20.0); // prefer the same paper
+            if (score > bestScore) { bestScore = score; best = q; }
         }
+
         if (best == null) {
-            stableCount = 0;
-            lastDetect = null;
-            synchronized (this) { hasCandidate = false; }
-            status("Looking for paper… fit the whole sheet on screen");
+            candMissing++;
+            candStable = 0;
+            if (candMissing > 20) {          // only hide after ~0.7 s, so the preview never blinks
+                candAvg = null;
+                synchronized (this) { hasCandidate = false; }
+                status("Looking for paper… keep all 4 corners on screen");
+            }
             return;
         }
-        best = orderTLTRBRBL(best);
-        refine(gray, best);
+        candMissing = 0;
+        best = candAvg == null ? orderTLTRBRBL(best) : alignTo(best, candAvg);
 
         double diag = Math.hypot(imgW, imgH);
-        if (lastDetect != null && meanDist(lastDetect, best) < diag * 0.012) stableCount++;
-        else stableCount = 0;
-        lastDetect = best;
+        if (candAvg != null && meanDist(best, candAvg) < diag * 0.015) candStable++;
+        else candStable = 0;
 
+        if (candAvg == null || meanDist(best, candAvg) > diag * 0.08) {
+            candAvg = best;
+        } else {
+            for (int i = 0; i < 4; i++) {   // running average = steady preview
+                candAvg[i].x = candAvg[i].x * 0.6 + best[i].x * 0.4;
+                candAvg[i].y = candAvg[i].y * 0.6 + best[i].y * 0.4;
+            }
+        }
         synchronized (this) {
-            for (int i = 0; i < 4; i++) { candidate[i * 2] = (float) best[i].x; candidate[i * 2 + 1] = (float) best[i].y; }
+            for (int i = 0; i < 4; i++) { candidate[i * 2] = (float) candAvg[i].x; candidate[i * 2 + 1] = (float) candAvg[i].y; }
             hasCandidate = true;
         }
         status("Paper found. Hold steady…");
 
-        if (stableCount >= 10) {
+        if (candStable >= 12) {
             synchronized (this) {
                 for (int i = 0; i < 4; i++) {
                     raw[i] = best[i].clone();
@@ -179,25 +187,26 @@ public class Tracker {
                 hasCandidate = false;
                 mode = TRACK;
             }
-            for (OneEuro f : filters) f.reset();
-            releaseFlow();
+            prevPts = null;
+            target = null;
+            stillFrames = 0;
+            refitDone = true;
             lastStatus = "";
             listener.onAutoLocked();
         }
     }
 
-    // ---------------- tracking ----------------
-    private void track(Mat gray, double dt) {
-        if (frozen) {            // Stand mode: phone is on a stand, keep the sketch perfectly still
+    // ---------------- smart tracking ----------------
+    private void track(Mat gray) {
+        if (frozen) {
             status("Stand mode. Sketch is frozen in place");
             return;
         }
         double size = Math.sqrt(Math.max(1, area(raw)));
-        Point[] flowPred = null;
         double motion = 0;
+        Mat H = null;
 
-        // 1) Optical flow prediction (frame to frame)
-        if (prevGray != null && !prevGray.empty() && prevPts != null && prevPts.rows() >= 8) {
+        if (prevGray != null && !prevGray.empty() && prevPts != null && prevPts.rows() >= 10) {
             MatOfPoint2f next = new MatOfPoint2f();
             MatOfByte st = new MatOfByte();
             MatOfFloat err = new MatOfFloat();
@@ -210,20 +219,16 @@ public class Tracker {
             for (int i = 0; i < ok.length && i < b.length; i++) {
                 if (ok[i] == 1 && inImage(b[i])) { ga.add(a[i]); gb.add(b[i]); moves.add(dist(a[i], b[i])); }
             }
-            if (gb.size() >= 8) {
-                java.util.Collections.sort(moves);
-                motion = moves.get(moves.size() / 2); // median point movement this frame
+            if (gb.size() >= 10) {
+                Collections.sort(moves);
+                motion = moves.get(moves.size() / 2);
                 MatOfPoint2f ma = new MatOfPoint2f(), mb = new MatOfPoint2f();
                 ma.fromList(ga);
                 mb.fromList(gb);
                 Mat inl = new Mat();
-                Mat H = Calib3d.findHomography(ma, mb, Calib3d.RANSAC, 2.5, inl, 2000, 0.995);
-                if (!H.empty()) {
-                    MatOfPoint2f src = new MatOfPoint2f(raw), dst = new MatOfPoint2f();
-                    Core.perspectiveTransform(src, dst, H);
-                    Point[] p = dst.toArray();
-                    // reject wild jumps: corners can't fly far in one frame
-                    if (sane(p) && meanDist(p, raw) < size * 0.25) flowPred = p;
+                Mat h = Calib3d.findHomography(ma, mb, Calib3d.RANSAC, 2.0, inl, 2000, 0.995);
+                if (!h.empty()) {
+                    H = h;
                     byte[] in = new byte[(int) inl.total()];
                     inl.get(0, 0, in);
                     List<Point> keep = new ArrayList<>();
@@ -238,127 +243,194 @@ public class Tracker {
             }
         }
 
-        Point[] predicted = flowPred != null ? flowPred : copy(raw);
+        boolean moving = H != null && motion > 0.6;
+        if (moving) stillFrames = 0; else stillFrames++;
 
-        // 2) Snap toward the real paper edges when they are clearly visible
-        boolean snapped = false;
-        Point[] edge = findMatchingQuad(gray, predicted, size);
-        if (edge != null) {
-            refine(gray, edge);
-            double w = flowPred != null ? 0.5 : 1.0; // blend with flow to avoid jumps
-            for (int i = 0; i < 4; i++) {
-                predicted[i] = new Point(predicted[i].x + (edge[i].x - predicted[i].x) * w,
-                        predicted[i].y + (edge[i].y - predicted[i].y) * w);
+        if (moving) {
+            Point[] p = apply(H, raw);
+            if (p != null && sane(p) && meanDist(p, raw) < size * 0.3) {
+                for (int i = 0; i < 4; i++) raw[i] = p[i];
+                if (target != null) target = apply(H, target);
             }
-            snapped = true;
+            refitDone = false;
+            status("Following your paper…");
+        } else if (!refitDone && stillFrames == 5) {
+            // Phone just settled: one precise re-fit to the real edges
+            Point[] edge = matchPaper(gray, raw, size);
+            if (edge != null) target = edge;
+            refitDone = true;
         }
 
-        // 3) Phone is still: ignore tiny changes so the sketch does not shimmer
-        boolean still = flowPred != null && motion < 0.35;
-        if (!still) for (int i = 0; i < 4; i++) raw[i] = predicted[i];
+        // Gentle animation toward the re-fit target (no snapping, no flicker)
+        if (target != null) {
+            double maxErr = 0;
+            for (int i = 0; i < 4; i++) {
+                raw[i] = new Point(raw[i].x + (target[i].x - raw[i].x) * 0.3, raw[i].y + (target[i].y - raw[i].y) * 0.3);
+                maxErr = Math.max(maxErr, dist(raw[i], target[i]));
+            }
+            if (maxErr < 0.2) target = null;
+        }
+
+        if (!moving && target == null) status("Locked. Trace away");
 
         synchronized (this) {
-            for (int i = 0; i < 4; i++) {
-                shown[i * 2] = (float) filters[i * 2].filter(raw[i].x, dt);
-                shown[i * 2 + 1] = (float) filters[i * 2 + 1].filter(raw[i].y, dt);
-            }
+            for (int i = 0; i < 4; i++) { shown[i * 2] = (float) raw[i].x; shown[i * 2 + 1] = (float) raw[i].y; }
         }
 
-        // 4) Keep enough texture points around the area for the next frame
-        if (prevPts == null || prevPts.rows() < 60 || frameNo % 8 == 0) seedPoints(gray);
-
-        if (snapped || flowPred != null) lostFrames = 0; else lostFrames++;
-        if (snapped) status("Locked to the paper edges. Trace away");
-        else if (flowPred != null) status("Locked. Trace away");
-        else if (lostFrames > 15) status("Holding last spot. Point back at your paper");
+        if (prevPts == null || prevPts.rows() < 80 || (moving && frameNo % 6 == 0)) seedPoints(gray);
     }
 
-    /** Looks for the paper edges near where we expect them (on a smaller image, for speed). */
-    private Point[] findMatchingQuad(Mat gray, Point[] predicted, double size) {
-        Mat half = new Mat();
-        Imgproc.resize(gray, half, new Size(gray.cols() / 2.0, gray.rows() / 2.0), 0, 0, Imgproc.INTER_AREA);
-        List<Point[]> quads = detectQuadsIn(half, 0.02);
-        half.release();
-        Point[] best = null;
-        double bestD = Double.MAX_VALUE;
-        for (Point[] q : quads) {
-            for (Point p : q) { p.x *= 2; p.y *= 2; }
-            Point[] aligned = alignTo(q, predicted);
-            double d = meanDist(aligned, predicted);
-            double ar = area(aligned) / Math.max(1, area(predicted));
-            if (d < bestD && ar > 0.8 && ar < 1.25) { bestD = d; best = aligned; }
+    private Point[] apply(Mat H, Point[] pts) {
+        try {
+            MatOfPoint2f src = new MatOfPoint2f(pts), dst = new MatOfPoint2f();
+            Core.perspectiveTransform(src, dst, H);
+            return dst.toArray();
+        } catch (Throwable t) {
+            return null;
         }
-        return (best != null && bestD < Math.max(6, size * 0.07)) ? best : null;
-    }
-
-    private static Point[] copy(Point[] a) {
-        Point[] r = new Point[a.length];
-        for (int i = 0; i < a.length; i++) r[i] = a[i].clone();
-        return r;
     }
 
     private void seedPoints(Mat gray) {
         Point mid = new Point(0, 0);
         for (Point p : raw) { mid.x += p.x / 4; mid.y += p.y / 4; }
         Point[] grown = new Point[4];
-        for (int i = 0; i < 4; i++) grown[i] = new Point(mid.x + (raw[i].x - mid.x) * 1.12, mid.y + (raw[i].y - mid.y) * 1.12);
+        for (int i = 0; i < 4; i++) grown[i] = new Point(mid.x + (raw[i].x - mid.x) * 1.15, mid.y + (raw[i].y - mid.y) * 1.15);
         Mat mask = Mat.zeros(gray.size(), CvType.CV_8UC1);
         Imgproc.fillConvexPoly(mask, new MatOfPoint(grown), new Scalar(255));
         MatOfPoint feats = new MatOfPoint();
-        Imgproc.goodFeaturesToTrack(gray, feats, 250, 0.005, 7, mask, 3, false, 0.04);
+        Imgproc.goodFeaturesToTrack(gray, feats, 300, 0.004, 7, mask, 3, false, 0.04);
         mask.release();
-        Point[] f = feats.toArray();
         List<Point> all = new ArrayList<>();
-        if (prevPts != null) for (Point p : prevPts.toArray()) all.add(p);
-        for (Point p : f) all.add(p);
-        if (all.size() > 300) all = all.subList(all.size() - 300, all.size());
+        if (prevPts != null) Collections.addAll(all, prevPts.toArray());
+        Collections.addAll(all, feats.toArray());
+        if (all.size() > 350) all = all.subList(all.size() - 350, all.size());
         prevPts = new MatOfPoint2f();
         prevPts.fromList(all);
     }
 
-    private void releaseFlow() { prevPts = null; }
-
-    // ---------------- detection ----------------
-    private List<Point[]> detectQuads(Mat gray, double minAreaFrac) { return detectQuadsIn(gray, minAreaFrac); }
-
-    private List<Point[]> detectQuadsIn(Mat gray, double minAreaFrac) {
-        List<Point[]> out = new ArrayList<>();
-        Mat blur = new Mat(), edges = new Mat();
-        Imgproc.GaussianBlur(gray, blur, new Size(5, 5), 0);
-        Imgproc.Canny(blur, edges, 30, 100);
-        Imgproc.dilate(edges, edges, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, new Size(3, 3)));
-        List<MatOfPoint> contours = new ArrayList<>();
-        Mat hier = new Mat();
-        Imgproc.findContours(edges, contours, hier, Imgproc.RETR_LIST, Imgproc.CHAIN_APPROX_SIMPLE);
-        blur.release();
-        edges.release();
-        hier.release();
-
-        double minArea = gray.cols() * gray.rows() * minAreaFrac;
-        for (MatOfPoint cnt : contours) {
-            if (Math.abs(Imgproc.contourArea(cnt)) < minArea) continue;
-            MatOfPoint2f c2 = new MatOfPoint2f(cnt.toArray());
-            double peri = Imgproc.arcLength(c2, true);
-            MatOfPoint2f approx = new MatOfPoint2f();
-            Imgproc.approxPolyDP(c2, approx, 0.025 * peri, true);
-            Point[] pts = approx.toArray();
-            if (pts.length != 4) continue;
-            if (!Imgproc.isContourConvex(new MatOfPoint(pts))) continue;
-            if (minAngleCos(pts) > 0.6) continue; // reject very skewed shapes
-            out.add(pts);
+    /**
+     * Finds the paper near the expected corners. If one corner is hidden (hand, pencil), the other
+     * three are trusted and the hidden one keeps its tracked spot, shifted with the paper.
+     */
+    private Point[] matchPaper(Mat gray, Point[] expected, double size) {
+        Point[] best = null;
+        double bestScore = Double.MAX_VALUE;
+        double tol = Math.max(6, size * 0.06);
+        for (Point[] q : findPapers(gray, 0.02)) {
+            Point[] a = alignTo(q, expected);
+            boolean[] good = new boolean[4];
+            int nGood = 0;
+            for (int i = 0; i < 4; i++) { good[i] = dist(a[i], expected[i]) < tol; if (good[i]) nGood++; }
+            Point[] res;
+            if (nGood == 4) {
+                res = a;
+            } else if (nGood == 3) {
+                double dx = 0, dy = 0;
+                int bad = -1;
+                for (int i = 0; i < 4; i++) {
+                    if (good[i]) { dx += (a[i].x - expected[i].x) / 3; dy += (a[i].y - expected[i].y) / 3; }
+                    else bad = i;
+                }
+                res = new Point[4];
+                for (int i = 0; i < 4; i++) res[i] = a[i].clone();
+                res[bad] = new Point(expected[bad].x + dx, expected[bad].y + dy);
+            } else {
+                continue;
+            }
+            double sc = meanDist(res, expected);
+            if (sc < bestScore) { bestScore = sc; best = res; }
         }
+        return best;
+    }
+
+    // ---------------- paper detection ----------------
+    /** Two detectors (edges + brightness), corners refined by fitting straight lines to each side. */
+    private List<Point[]> findPapers(Mat gray, double minAreaFrac) {
+        List<Point[]> out = new ArrayList<>();
+        Mat blur = new Mat();
+        Imgproc.GaussianBlur(gray, blur, new Size(5, 5), 0);
+
+        Mat edges = new Mat();
+        Imgproc.Canny(blur, edges, 30, 90);
+        Imgproc.dilate(edges, edges, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, new Size(3, 3)));
+        collectQuads(edges, minAreaFrac, out);
+        edges.release();
+
+        Mat bin = new Mat();
+        Imgproc.threshold(blur, bin, 0, 255, Imgproc.THRESH_BINARY | Imgproc.THRESH_OTSU);
+        Imgproc.morphologyEx(bin, bin, Imgproc.MORPH_OPEN, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, new Size(5, 5)));
+        collectQuads(bin, minAreaFrac, out);
+        bin.release();
+        blur.release();
         return out;
     }
 
-    /** Sub-pixel corner refinement for a crisp, exact fit. */
-    private void refine(Mat gray, Point[] q) {
-        try {
-            MatOfPoint2f m = new MatOfPoint2f(q);
-            Imgproc.cornerSubPix(gray, m, new Size(4, 4), new Size(-1, -1),
-                    new TermCriteria(TermCriteria.COUNT | TermCriteria.EPS, 20, 0.05));
-            Point[] r = m.toArray();
-            for (int i = 0; i < 4; i++) if (r[i].x == r[i].x && dist(r[i], q[i]) < 6) q[i] = r[i];
-        } catch (Throwable ignored) { }
+    private void collectQuads(Mat binary, double minAreaFrac, List<Point[]> out) {
+        List<MatOfPoint> contours = new ArrayList<>();
+        Mat hier = new Mat();
+        Imgproc.findContours(binary, contours, hier, Imgproc.RETR_LIST, Imgproc.CHAIN_APPROX_NONE);
+        hier.release();
+        double minArea = binary.cols() * binary.rows() * minAreaFrac;
+        for (MatOfPoint cnt : contours) {
+            double cArea = Math.abs(Imgproc.contourArea(cnt));
+            if (cArea < minArea) continue;
+            Point[] cp = cnt.toArray();
+            MatOfInt hi = new MatOfInt();
+            Imgproc.convexHull(cnt, hi);
+            int[] idx = hi.toArray();
+            Point[] hp = new Point[idx.length];
+            for (int i = 0; i < idx.length; i++) hp[i] = cp[idx[i]];
+            MatOfPoint2f h2 = new MatOfPoint2f(hp);
+            double peri = Imgproc.arcLength(h2, true);
+            MatOfPoint2f approx = new MatOfPoint2f();
+            Imgproc.approxPolyDP(h2, approx, 0.03 * peri, true);
+            Point[] q = approx.toArray();
+            if (q.length != 4) continue;
+            if (!Imgproc.isContourConvex(new MatOfPoint(q))) continue;
+            if (maxAngleCos(q) > 0.5) continue;
+            if (cArea < area(q) * 0.85) continue; // must really be a filled quad, not a random blob
+            Point[] refined = fitSides(cp, q);
+            out.add(refined != null ? refined : q);
+        }
+    }
+
+    /** Fits a straight line along each side; corners = line intersections (exact, even if a corner is covered). */
+    private static Point[] fitSides(Point[] contour, Point[] q) {
+        double[][] lines = new double[4][];
+        for (int s = 0; s < 4; s++) {
+            Point a = q[s], b = q[(s + 1) % 4];
+            double len = dist(a, b);
+            if (len < 10) return null;
+            List<Point> pts = new ArrayList<>();
+            for (Point p : contour) {
+                double t = ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / (len * len);
+                if (t < 0.12 || t > 0.88) continue;
+                double d = Math.abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / len;
+                if (d < 4) pts.add(p);
+            }
+            if (pts.size() < 8) return null;
+            Mat line = new Mat();
+            MatOfPoint2f mp = new MatOfPoint2f();
+            mp.fromList(pts);
+            Imgproc.fitLine(mp, line, Imgproc.DIST_HUBER, 0, 0.01, 0.01);
+            float[] l = new float[4];
+            line.get(0, 0, l);
+            lines[s] = new double[]{l[0], l[1], l[2], l[3]};
+        }
+        Point[] r = new Point[4];
+        for (int i = 0; i < 4; i++) {
+            Point p = intersect(lines[(i + 3) % 4], lines[i]);
+            if (p == null || dist(p, q[i]) > 15) return null;
+            r[i] = p;
+        }
+        return r;
+    }
+
+    private static Point intersect(double[] l1, double[] l2) {
+        double d = l1[0] * l2[1] - l1[1] * l2[0];
+        if (Math.abs(d) < 1e-6) return null;
+        double t = ((l2[2] - l1[2]) * l2[1] - (l2[3] - l1[3]) * l2[0]) / d;
+        return new Point(l1[2] + l1[0] * t, l1[3] + l1[1] * t);
     }
 
     // ---------------- geometry helpers ----------------
@@ -373,9 +445,7 @@ public class Tracker {
         return new Point[]{tl.clone(), tr.clone(), br.clone(), bl.clone()};
     }
 
-    /** Re-orders a detected quad so each corner matches the closest tracked corner (keeps sketch from flipping). */
     private static Point[] alignTo(Point[] q, Point[] ref) {
-        // make q clockwise like ref
         Point[] c = q.clone();
         if (signedArea(c) * signedArea(ref) < 0) { Point t = c[1]; c[1] = c[3]; c[3] = t; }
         Point[] best = null;
@@ -390,7 +460,7 @@ public class Tracker {
     }
 
     private boolean wellInside(Point[] q) {
-        double m = 2;
+        double m = 3;
         for (Point p : q) if (p.x < m || p.y < m || p.x > imgW - m || p.y > imgH - m) return false;
         return true;
     }
@@ -419,7 +489,7 @@ public class Tracker {
 
     private static double dist(Point a, Point b) { return Math.hypot(a.x - b.x, a.y - b.y); }
 
-    private static double minAngleCos(Point[] p) {
+    private static double maxAngleCos(Point[] p) {
         double worst = 0;
         for (int i = 0; i < 4; i++) {
             Point a = p[(i + 3) % 4], b = p[i], c = p[(i + 1) % 4];
@@ -434,33 +504,6 @@ public class Tracker {
         if (!s.equals(lastStatus)) {
             lastStatus = s;
             listener.onStatus(s);
-        }
-    }
-
-    /** One Euro filter: smooth when still, responsive when moving. */
-    static final class OneEuro {
-        private final double minCut, beta, dCut;
-        private double x, dx;
-        private boolean init = false;
-
-        OneEuro(double minCut, double beta, double dCut) { this.minCut = minCut; this.beta = beta; this.dCut = dCut; }
-
-        void reset() { init = false; }
-
-        double filter(double v, double dt) {
-            if (!init) { init = true; x = v; dx = 0; return v; }
-            double d = (v - x) / dt;
-            double ad = alpha(dCut, dt);
-            dx = ad * d + (1 - ad) * dx;
-            double cut = minCut + beta * Math.abs(dx);
-            double a = alpha(cut, dt);
-            x = a * v + (1 - a) * x;
-            return x;
-        }
-
-        private static double alpha(double cutoff, double dt) {
-            double tau = 1.0 / (2 * Math.PI * cutoff);
-            return 1.0 / (1.0 + tau / dt);
         }
     }
 }
