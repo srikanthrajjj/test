@@ -1,0 +1,22 @@
+heart|Heart
+star|Star
+sun|Sun
+apple|Apple
+fish|Fish
+cat|Cat
+flower|Flower
+house|House
+tree|Tree
+butterfly|Butterfly
+cup|Cup
+cloud|Rain cloud
+mushroom|Mushroom
+leaf|Leaf
+bird|Bird
+car|Car
+rocket|Rocket
+mountains|Mountains
+paint-flower|Flower (colour)
+paint-house|House (colour)
+paint-fish|Fish (colour)
+paint-sunset|Sunset (colour)

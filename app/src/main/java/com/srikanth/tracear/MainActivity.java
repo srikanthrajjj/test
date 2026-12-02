@@ -71,9 +71,11 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
     private OverlayView overlay;
     private TextView status;
     private Button autoBtn, manualBtn, lockBtn, lineBtn, lightBtn;
-    private FrameLayout helpCard;
+    private FrameLayout helpCard, samplesCard;
     private final androidx.activity.OnBackPressedCallback helpBack = new androidx.activity.OnBackPressedCallback(false) {
-        @Override public void handleOnBackPressed() { showHelp(false); }
+        @Override public void handleOnBackPressed() {
+            if (helpCard.getVisibility() == View.VISIBLE) showHelp(false); else showSamples(false);
+        }
     };
 
     // State
@@ -180,12 +182,15 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         lineBtn = button("Line art", v -> toggleLineArt());
         Button turnBtn = button("Turn", v -> turn = (turn + 1) % 4);
         lightBtn = button("Light", v -> toggleTorch());
-        addRow(r2, lineBtn, turnBtn, lightBtn);
+        Button samplesBtn = button("Samples", v -> showSamples(true));
+        addRow(r2, samplesBtn, lineBtn, turnBtn, lightBtn);
         panel.addView(r2);
 
         root.addView(panel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
 
+        samplesCard = buildSamples();
+        root.addView(samplesCard);
         helpCard = buildHelp();
         root.addView(helpCard);
         getOnBackPressedDispatcher().addCallback(this, helpBack);
@@ -434,6 +439,10 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         if (uri == null) return;
         Bitmap bmp = loadScaled(uri, 1600);
         if (bmp == null) { toast("Couldn't open that image"); return; }
+        useSketch(bmp);
+    }
+
+    private void useSketch(Bitmap bmp) {
         original = bmp;
         lineArt = null;
         lineMode = false;
@@ -505,6 +514,131 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         }
     }
 
+    // ---------------- sample gallery ----------------
+    private FrameLayout buildSamples() {
+        FrameLayout dim = new FrameLayout(this);
+        dim.setBackgroundColor(0xF2101318);
+        dim.setVisibility(View.GONE);
+        dim.setClickable(true);
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(20), dp(48), dp(16), dp(12));
+        TextView title = new TextView(this);
+        title.setText("Pick something to draw");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(20);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button close = button("Close", v -> showSamples(false));
+        head.addView(close, new LinearLayout.LayoutParams(dp(84), dp(44)));
+        col.addView(head);
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(dp(12), 0, dp(12), dp(40));
+        scroll.addView(list);
+        col.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        java.util.List<String[]> items = new java.util.ArrayList<>();
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.InputStreamReader(getAssets().open("samples/index.txt")))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                String[] p = line.split("\\|");
+                if (p.length == 2) items.add(p);
+            }
+        } catch (Exception ignored) { }
+
+        addSection(list, "Easy line drawings", items, false);
+        addSection(list, "Colour paintings", items, true);
+
+        dim.addView(col);
+        ViewCompat.setOnApplyWindowInsetsListener(head, (v, ins) -> {
+            Insets b = ins.getInsets(WindowInsetsCompat.Type.systemBars());
+            head.setPadding(dp(20), dp(12) + b.top, dp(16), dp(12));
+            list.setPadding(dp(12), 0, dp(12), dp(40) + b.bottom);
+            return ins;
+        });
+        return dim;
+    }
+
+    private void addSection(LinearLayout list, String name, java.util.List<String[]> items, boolean paint) {
+        TextView h = new TextView(this);
+        h.setText(name);
+        h.setTextColor(0xFFD7DCE5);
+        h.setTextSize(15);
+        h.setPadding(dp(8), dp(16), 0, dp(8));
+        list.addView(h);
+        LinearLayout row = null;
+        int n = 0;
+        for (String[] it : items) {
+            if (it[0].startsWith("paint-") != paint) continue;
+            if (n % 3 == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                list.addView(row);
+            }
+            row.addView(sampleTile(it[0], it[1]), tileParams());
+            n++;
+        }
+        while (row != null && n % 3 != 0) { row.addView(new View(this), tileParams()); n++; }
+    }
+
+    private LinearLayout.LayoutParams tileParams() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(dp(6), dp(6), dp(6), dp(6));
+        return lp;
+    }
+
+    private View sampleTile(String key, String label) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER_HORIZONTAL);
+        tile.setPadding(dp(8), dp(8), dp(8), dp(8));
+        tile.setBackground(pill(0xFFFFFFFF, 16));
+        android.widget.ImageView img = new android.widget.ImageView(this);
+        img.setAdjustViewBounds(true);
+        try (InputStream in = getAssets().open("samples/" + key + ".png")) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inSampleSize = 4; // small thumbnail
+            img.setImageBitmap(BitmapFactory.decodeStream(in, null, o));
+        } catch (Exception ignored) { }
+        tile.addView(img, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(90)));
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextColor(0xFF1B1B1B);
+        t.setTextSize(12);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, dp(6), 0, 0);
+        tile.addView(t);
+        tile.setOnClickListener(v -> {
+            try (InputStream in = getAssets().open("samples/" + key + ".png")) {
+                Bitmap b = BitmapFactory.decodeStream(in);
+                if (b != null) {
+                    showSamples(false);
+                    useSketch(b.copy(Bitmap.Config.ARGB_8888, false));
+                }
+            } catch (Exception e) {
+                toast("Couldn't open that sample");
+            }
+        });
+        return tile;
+    }
+
+    private void showSamples(boolean show) {
+        samplesCard.setVisibility(show ? View.VISIBLE : View.GONE);
+        updateBack();
+    }
+
+    private void updateBack() {
+        helpBack.setEnabled(helpCard.getVisibility() == View.VISIBLE || samplesCard.getVisibility() == View.VISIBLE);
+    }
+
     // ---------------- help / onboarding ----------------
     private FrameLayout buildHelp() {
         FrameLayout dim = new FrameLayout(this);
@@ -525,7 +659,7 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         card.addView(title);
 
         String[] steps = {
-                "1.  Tap Image and pick your sketch.",
+                "1.  Tap Image to pick your own picture, or Samples for easy drawings.",
                 "2.  Paper or book: point the camera so all 4 corners are on screen. The app finds the edges and locks by itself.",
                 "3.  Wall: tap Manual, drag the 4 corners where you want the drawing, then tap Lock.",
                 "4.  Use the slider to make the sketch lighter or darker, then trace it.",
@@ -554,7 +688,7 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
 
     private void showHelp(boolean show) {
         helpCard.setVisibility(show ? View.VISIBLE : View.GONE);
-        helpBack.setEnabled(show);
+        updateBack();
         if (!show) getSharedPreferences("tracear", MODE_PRIVATE).edit().putBoolean("seenHelp", true).apply();
     }
 
