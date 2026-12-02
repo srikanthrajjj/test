@@ -159,7 +159,7 @@ public class Tracker {
         best = candAvg == null ? orderTLTRBRBL(best) : alignTo(best, candAvg);
 
         double diag = Math.hypot(imgW, imgH);
-        if (candAvg != null && meanDist(best, candAvg) < diag * 0.015) candStable++;
+        if (candAvg != null && meanDist(best, candAvg) < diag * 0.025) candStable++;
         else candStable = 0;
 
         if (candAvg == null || meanDist(best, candAvg) > diag * 0.08) {
@@ -176,7 +176,7 @@ public class Tracker {
         }
         status("Paper found. Hold steady…");
 
-        if (candStable >= 12) {
+        if (candStable >= 8) {
             synchronized (this) {
                 for (int i = 0; i < 4; i++) {
                     raw[i] = best[i].clone();
@@ -353,19 +353,19 @@ public class Tracker {
         Mat edges = new Mat();
         Imgproc.Canny(blur, edges, 30, 90);
         Imgproc.dilate(edges, edges, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, new Size(3, 3)));
-        collectQuads(edges, minAreaFrac, out);
+        collectQuads(edges, minAreaFrac, out, false);
         edges.release();
 
         Mat bin = new Mat();
         Imgproc.threshold(blur, bin, 0, 255, Imgproc.THRESH_BINARY | Imgproc.THRESH_OTSU);
         Imgproc.morphologyEx(bin, bin, Imgproc.MORPH_OPEN, Imgproc.getStructuringElement(Imgproc.MORPH_RECT, new Size(5, 5)));
-        collectQuads(bin, minAreaFrac, out);
+        collectQuads(bin, minAreaFrac, out, true);
         bin.release();
         blur.release();
         return out;
     }
 
-    private void collectQuads(Mat binary, double minAreaFrac, List<Point[]> out) {
+    private void collectQuads(Mat binary, double minAreaFrac, List<Point[]> out, boolean filled) {
         List<MatOfPoint> contours = new ArrayList<>();
         Mat hier = new Mat();
         Imgproc.findContours(binary, contours, hier, Imgproc.RETR_LIST, Imgproc.CHAIN_APPROX_NONE);
@@ -373,7 +373,13 @@ public class Tracker {
         double minArea = binary.cols() * binary.rows() * minAreaFrac;
         for (MatOfPoint cnt : contours) {
             double cArea = Math.abs(Imgproc.contourArea(cnt));
-            if (cArea < minArea) continue;
+            Point[] cpAll = cnt.toArray();
+            if (filled && cArea < minArea) continue;
+            if (!filled) {
+                // edge contours may be open lines: judge them by their bounding size instead
+                org.opencv.core.Rect br = Imgproc.boundingRect(cnt);
+                if ((double) br.width * br.height < minArea) continue;
+            }
             Point[] cp = cnt.toArray();
             MatOfInt hi = new MatOfInt();
             Imgproc.convexHull(cnt, hi);
@@ -388,7 +394,8 @@ public class Tracker {
             if (q.length != 4) continue;
             if (!Imgproc.isContourConvex(new MatOfPoint(q))) continue;
             if (maxAngleCos(q) > 0.5) continue;
-            if (cArea < area(q) * 0.85) continue; // must really be a filled quad, not a random blob
+            if (area(q) < minArea) continue;
+            if (filled && cArea < area(q) * 0.85) continue; // must really be a filled quad, not a random blob
             Point[] refined = fitSides(cp, q);
             out.add(refined != null ? refined : q);
         }

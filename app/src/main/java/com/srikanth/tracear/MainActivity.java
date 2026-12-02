@@ -61,12 +61,12 @@ import java.nio.ByteBuffer;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class MainActivity extends ComponentActivity implements Tracker.Listener, OverlayView.Mapper {
+public class MainActivity extends ComponentActivity implements Tracker.Listener, OverlayView.Host {
 
     private static final int ST_NONE = 0, ST_SEARCH = 1, ST_MANUAL = 2, ST_LOCKED = 3;
 
     // Views
-    private SurfaceView surface;
+    private androidx.camera.view.PreviewView preview;
     private OverlayView overlay;
     private TextView status;
     private Button autoBtn, manualBtn, lockBtn, lineBtn, lightBtn, standBtn;
@@ -90,20 +90,10 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
 
     // Render (analysis thread)
     private final ExecutorService analysisExec = Executors.newSingleThreadExecutor();
-    private volatile boolean surfaceReady = false;
-    private volatile int surfW, surfH;
-    private Bitmap frameBmp;
-    private byte[] packed;
-    private Mat rgba, small, graySmall, gray;
-    private final Matrix frameMatrix = new Matrix(), warp = new Matrix();
-    private final Paint framePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
-    private final Paint sketchPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
-    private final Paint candFill = new Paint(Paint.ANTI_ALIAS_FLAG), candLine = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private Mat gray;
     private final float[] cornersTmp = new float[8];
-    private final Matrix lastWarp = new Matrix(), unitMap = new Matrix();
     private volatile float sizeFrac = 0.94f;
-    private Bitmap lastWarpSketch;
-    private boolean haveLastWarp = false;
+    private long searchStartMs = 0;
 
     private ActivityResultLauncher<PickVisualMediaRequest> picker;
     private ActivityResultLauncher<String> permission;
@@ -115,9 +105,6 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         boolean cvOk = OpenCVLoader.initLocal();
         if (cvOk) {
-            rgba = new Mat();
-            small = new Mat();
-            graySmall = new Mat();
             gray = new Mat();
         }
 
@@ -127,22 +114,14 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         });
 
         float d = getResources().getDisplayMetrics().density;
-        candFill.setColor(0x3322D3A0);
-        candLine.setColor(0xFF22D3A0);
-        candLine.setStyle(Paint.Style.STROKE);
-        candLine.setStrokeWidth(3 * d);
 
         // ---- layout ----
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
-        surface = new SurfaceView(this);
-        surface.getHolder().addCallback(new SurfaceHolder.Callback() {
-            public void surfaceCreated(SurfaceHolder h) { }
-            public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) { surfW = w; surfH = hh; surfaceReady = true; }
-            public void surfaceDestroyed(SurfaceHolder h) { surfaceReady = false; }
-        });
-        root.addView(surface);
+        preview = new androidx.camera.view.PreviewView(this);
+        preview.setScaleType(androidx.camera.view.PreviewView.ScaleType.FILL_CENTER);
+        root.addView(preview);
 
         overlay = new OverlayView(this, tracker, this);
         root.addView(overlay);
@@ -231,19 +210,25 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         f.addListener(() -> {
             try {
                 ProcessCameraProvider provider = f.get();
-                ResolutionSelector sel = new ResolutionSelector.Builder()
+                ResolutionSelector previewSel = new ResolutionSelector.Builder()
                         .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-                        .setResolutionStrategy(new ResolutionStrategy(new android.util.Size(1280, 960),
-                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
                         .build();
+                ResolutionSelector analysisSel = new ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                        .setResolutionStrategy(new ResolutionStrategy(new android.util.Size(640, 480),
+                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                        .build();
+                androidx.camera.core.Preview pv = new androidx.camera.core.Preview.Builder()
+                        .setResolutionSelector(previewSel).build();
+                pv.setSurfaceProvider(preview.getSurfaceProvider());
                 ImageAnalysis analysis = new ImageAnalysis.Builder()
-                        .setResolutionSelector(sel)
+                        .setResolutionSelector(analysisSel)
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                         .build();
                 analysis.setAnalyzer(analysisExec, this::analyze);
                 provider.unbindAll();
-                camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis);
+                camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, pv, analysis);
                 if (state == ST_NONE) setStatus("Tap Image to pick a sketch");
             } catch (Exception e) {
                 setStatus("Camera failed to start: " + e.getMessage());
@@ -251,43 +236,35 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         }, ContextCompat.getMainExecutor(this));
     }
 
+    /** Tracking only (small grey frames). The camera picture itself is the real, sharp preview. */
     private void analyze(ImageProxy image) {
         try {
             int w = image.getWidth(), h = image.getHeight();
             int rot = image.getImageInfo().getRotationDegrees();
-            ImageProxy.PlaneProxy plane = image.getPlanes()[0];
-            ByteBuffer buf = plane.getBuffer();
-            int stride = plane.getRowStride();
-
-            if (frameBmp == null || frameBmp.getWidth() != w || frameBmp.getHeight() != h) {
-                frameBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            }
-            // Tracking image first, straight from the camera buffer (no extra full-size copy)
+            ImageProxy.PlaneProxy y = image.getPlanes()[0];
+            ByteBuffer buf = y.getBuffer();
             buf.rewind();
-            Mat wrapped = new Mat(h, w, org.opencv.core.CvType.CV_8UC4, buf, stride);
-            Imgproc.resize(wrapped, small, new Size(w / 2.0, h / 2.0), 0, 0, Imgproc.INTER_AREA);
-            wrapped.release();
-            Imgproc.cvtColor(small, graySmall, Imgproc.COLOR_RGBA2GRAY);
-            if (rot == 90) Core.rotate(graySmall, gray, Core.ROTATE_90_CLOCKWISE);
-            else if (rot == 180) Core.rotate(graySmall, gray, Core.ROTATE_180);
-            else if (rot == 270) Core.rotate(graySmall, gray, Core.ROTATE_90_COUNTERCLOCKWISE);
-            else graySmall.copyTo(gray);
-
-            buf.rewind();
-            if (stride == w * 4) {
-                frameBmp.copyPixelsFromBuffer(buf);
-            } else {
-                if (packed == null || packed.length != w * h * 4) packed = new byte[w * h * 4];
-                for (int y = 0; y < h; y++) {
-                    buf.position(y * stride);
-                    buf.get(packed, y * w * 4, w * 4);
-                }
-                frameBmp.copyPixelsFromBuffer(ByteBuffer.wrap(packed));
-            }
+            Mat lum = new Mat(h, w, org.opencv.core.CvType.CV_8UC1, buf, y.getRowStride());
+            if (rot == 90) Core.rotate(lum, gray, Core.ROTATE_90_CLOCKWISE);
+            else if (rot == 180) Core.rotate(lum, gray, Core.ROTATE_180);
+            else if (rot == 270) Core.rotate(lum, gray, Core.ROTATE_90_COUNTERCLOCKWISE);
+            else lum.copyTo(gray);
+            lum.release();
 
             tracker.onFrame(gray);
-            render(rot);
-            if (overlay.isEditing()) overlay.postInvalidate();
+            overlay.postInvalidate();
+
+            // Never get stuck searching: fall back to manual corners
+            if (state == ST_SEARCH && searchStartMs > 0 && System.currentTimeMillis() - searchStartMs > 5000
+                    && !tracker.getCandidate(new float[8])) {
+                searchStartMs = 0;
+                runOnUiThread(() -> {
+                    if (state == ST_SEARCH) {
+                        startManual();
+                        setStatus("Couldn't find the paper edges. Drag the 4 corners onto it, then Lock");
+                    }
+                });
+            }
         } catch (Throwable t) {
             // skip a bad frame
         } finally {
@@ -295,113 +272,28 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         }
     }
 
-    /** Draws the camera frame and the sketch from the SAME frame, so they never drift apart. */
-    private void render(int rot) {
-        if (!surfaceReady) return;
-        float[] m = mapping();
-        int[] ts = tracker.imageSize();
-        if (m == null || ts == null) return;
-        SurfaceHolder holder = surface.getHolder();
-        Canvas c;
-        try {
-            c = android.os.Build.VERSION.SDK_INT >= 26 ? holder.lockHardwareCanvas() : holder.lockCanvas();
-        } catch (Exception e) {
-            return;
-        }
-        if (c == null) return;
-        try {
-            c.drawColor(Color.BLACK);
-            frameMatrix.reset();
-            frameMatrix.postRotate(rot);
-            RectF r = new RectF(0, 0, frameBmp.getWidth(), frameBmp.getHeight());
-            frameMatrix.mapRect(r);
-            frameMatrix.postTranslate(-r.left, -r.top);
-            float k = m[0] * ts[0] / r.width();
-            frameMatrix.postScale(k, k);
-            frameMatrix.postTranslate(m[1], m[2]);
-            c.drawBitmap(frameBmp, frameMatrix, framePaint);
-
-            int st = state;
-            Bitmap sk = sketch;
-            boolean haveQuad;
-            if (st == ST_SEARCH) {
-                haveQuad = tracker.getCandidate(cornersTmp);
-                if (haveQuad) {
-                    Path p = quadPath(cornersTmp, m);
-                    c.drawPath(p, candFill);
-                    c.drawPath(p, candLine);
-                }
-            } else {
-                haveQuad = tracker.getCorners(cornersTmp);
-            }
-            if (sk != null && haveQuad && st != ST_NONE) {
-                float bw = sk.getWidth(), bh = sk.getHeight();
-                float[] src = {0, 0, bw, 0, bw, bh, 0, bh};
-                float[] q = new float[8];
-                int t = turn;
-                for (int i = 0; i < 4; i++) {
-                    int j = (i + t) % 4;
-                    q[i * 2] = cornersTmp[j * 2] * m[0] + m[1];
-                    q[i * 2 + 1] = cornersTmp[j * 2 + 1] * m[0] + m[2];
-                }
-                // Keep the sketch's own shape: fit it inside the paper, centred, no stretching
-                float wTop = len(q, 0, 1), wBot = len(q, 3, 2), hL = len(q, 0, 3), hR = len(q, 1, 2);
-                float paperAR = (hL + hR) / Math.max(1f, wTop + wBot);
-                float skAR = bh / bw;
-                float uw = Math.min(1f, paperAR / skAR) * sizeFrac;
-                float vh = uw * skAR / paperAR;
-                float u0 = (1 - uw) / 2, v0 = (1 - vh) / 2;
-                float[] dst = {u0, v0, u0 + uw, v0, u0 + uw, v0 + vh, u0, v0 + vh};
-                if (unitMap.setPolyToPoly(new float[]{0, 0, 1, 0, 1, 1, 0, 1}, 0, q, 0, 4)) unitMap.mapPoints(dst);
-                else dst = q;
-                boolean finite = true;
-                for (float v : dst) if (Float.isNaN(v) || Float.isInfinite(v)) finite = false;
-                boolean ok = finite && warp.setPolyToPoly(src, 0, dst, 0, 4);
-                if (ok) {
-                    lastWarp.set(warp);
-                    lastWarpSketch = sk;
-                    haveLastWarp = true;
-                }
-                if (ok || (haveLastWarp && lastWarpSketch == sk)) {
-                    sketchPaint.setAlpha(st == ST_SEARCH ? Math.min(sketchAlpha, 110) : sketchAlpha);
-                    c.drawBitmap(sk, ok ? warp : lastWarp, sketchPaint);
-                }
-            }
-        } finally {
-            holder.unlockCanvasAndPost(c);
-        }
-    }
-
-    private static float len(float[] q, int a, int b) {
-        return (float) Math.hypot(q[a * 2] - q[b * 2], q[a * 2 + 1] - q[b * 2 + 1]);
-    }
-
-    private Path quadPath(float[] q, float[] m) {
-        Path p = new Path();
-        for (int i = 0; i < 4; i++) {
-            float x = q[i * 2] * m[0] + m[1], y = q[i * 2 + 1] * m[0] + m[2];
-            if (i == 0) p.moveTo(x, y); else p.lineTo(x, y);
-        }
-        p.close();
-        return p;
-    }
-
     /** Tracking-image pixels to screen: {scale, offsetX, offsetY}. Fills the screen like a camera app. */
     @Override
     public float[] mapping() {
         int[] ts = tracker.imageSize();
-        int W = surfW > 0 ? surfW : overlay.getWidth(), H = surfH > 0 ? surfH : overlay.getHeight();
+        int W = overlay.getWidth(), H = overlay.getHeight();
         if (ts == null || W == 0 || H == 0) return null;
         float s = Math.max((float) W / ts[0], (float) H / ts[1]);
         return new float[]{s, (W - ts[0] * s) / 2f, (H - ts[1] * s) / 2f};
     }
+
+    @Override public Bitmap sketch() { return sketch; }
+    @Override public int sketchAlpha() { return sketchAlpha; }
+    @Override public int turn() { return turn; }
+    @Override public float sizeFrac() { return sizeFrac; }
+    @Override public int state() { return state; }
 
     // ---------------- tracker callbacks (analysis thread) ----------------
     @Override
     public void onAutoLocked() {
         runOnUiThread(() -> {
             state = ST_LOCKED;
-            overlay.setEditing(false);
+            overlay.invalidate();
             overlay.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             setStatus("Locked to your paper. Start tracing");
             refreshButtons();
@@ -417,7 +309,7 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
     private void startAuto() {
         if (sketch == null) { toast("Pick an image first"); return; }
         state = ST_SEARCH;
-        overlay.setEditing(false);
+        searchStartMs = System.currentTimeMillis();
         tracker.setMode(Tracker.SEARCH);
         setStatus("Point at your paper. Keep all 4 corners on screen");
         refreshButtons();
@@ -433,7 +325,7 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
             }
         }
         state = ST_MANUAL;
-        overlay.setEditing(true);
+        overlay.invalidate();
         setStatus("Drag the 4 corners onto your area, then tap Lock");
         refreshButtons();
     }
@@ -449,7 +341,7 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
             return;
         }
         state = ST_LOCKED;
-        overlay.setEditing(false);
+        overlay.invalidate();
         tracker.setMode(Tracker.TRACK);
         setStatus("Locked. Start tracing");
         refreshButtons();
@@ -470,7 +362,7 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
 
     private void onImagePicked(Uri uri) {
         if (uri == null) return;
-        Bitmap bmp = loadScaled(uri, 1600);
+        Bitmap bmp = loadScaled(uri, 2400);
         if (bmp == null) { toast("Couldn't open that image"); return; }
         useSketch(bmp);
     }
@@ -548,7 +440,7 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
     @Override
     protected void onResume() {
         super.onResume();
-        if (camera == null && rgba != null && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+        if (camera == null && gray != null && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
                 == PackageManager.PERMISSION_GRANTED) {
             status.setOnClickListener(null);
             startCamera();
