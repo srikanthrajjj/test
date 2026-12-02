@@ -2,7 +2,11 @@ name: Build APK
 
 on:
   push:
+    branches: [tracear]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -29,3 +33,19 @@ jobs:
         with:
           name: TraceAR-apk
           path: TraceAR.apk
+
+      - name: Publish APK as a release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tracear-v${{ github.run_number }}
+          name: TraceAR build ${{ github.run_number }}
+          files: TraceAR.apk
+
+      - name: Save APK to tracear-apk branch
+        run: |
+          mkdir out && cp TraceAR.apk out/ && cd out
+          git init -q -b tracear-apk
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add TraceAR.apk && git commit -qm "APK build ${{ github.run_number }}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" tracear-apk
