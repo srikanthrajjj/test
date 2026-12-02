@@ -10,8 +10,8 @@ android {
         applicationId 'com.srikanth.tracear'
         minSdk 24
         targetSdk 34
-        versionCode 1
-        versionName '1.0'
+        versionCode 2
+        versionName '2.0-ar'
     }
 
     buildTypes {
@@ -29,5 +29,5 @@ android {
 }
 
 dependencies {
-    implementation 'androidx.webkit:webkit:1.11.0'
+    implementation 'com.google.ar:core:1.44.0'
 }
