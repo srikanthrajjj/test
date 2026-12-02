@@ -37,6 +37,7 @@ public class Tracker {
 
     private final Listener listener;
     private volatile int mode = IDLE;
+    private volatile boolean frozen = false;
 
     // Shared with UI thread (guarded by this)
     private final float[] shown = new float[8];      // smoothed corners, TL TR BR BL
@@ -60,11 +61,16 @@ public class Tracker {
 
     public Tracker(Listener l) {
         listener = l;
-        for (int i = 0; i < 8; i++) filters[i] = new OneEuro(1.2, 0.04, 1.0);
+        for (int i = 0; i < 8; i++) filters[i] = new OneEuro(0.8, 0.03, 1.0);
     }
 
     // ---------------- API (any thread) ----------------
     public int getMode() { return mode; }
+
+    public void setFrozen(boolean f) {
+        frozen = f;
+        if (!f) { pendingReset = true; lastStatus = ""; }
+    }
 
     public void setMode(int m) {
         synchronized (this) {
@@ -182,9 +188,13 @@ public class Tracker {
 
     // ---------------- tracking ----------------
     private void track(Mat gray, double dt) {
-        Point[] predicted = new Point[4];
-        for (int i = 0; i < 4; i++) predicted[i] = raw[i].clone();
-        boolean flowOk = false;
+        if (frozen) {            // Stand mode: phone is on a stand, keep the sketch perfectly still
+            status("Stand mode. Sketch is frozen in place");
+            return;
+        }
+        double size = Math.sqrt(Math.max(1, area(raw)));
+        Point[] flowPred = null;
+        double motion = 0;
 
         // 1) Optical flow prediction (frame to frame)
         if (prevGray != null && !prevGray.empty() && prevPts != null && prevPts.rows() >= 8) {
@@ -196,10 +206,13 @@ public class Tracker {
             Point[] a = prevPts.toArray(), b = next.toArray();
             byte[] ok = st.toArray();
             List<Point> ga = new ArrayList<>(), gb = new ArrayList<>();
+            List<Double> moves = new ArrayList<>();
             for (int i = 0; i < ok.length && i < b.length; i++) {
-                if (ok[i] == 1 && inImage(b[i])) { ga.add(a[i]); gb.add(b[i]); }
+                if (ok[i] == 1 && inImage(b[i])) { ga.add(a[i]); gb.add(b[i]); moves.add(dist(a[i], b[i])); }
             }
             if (gb.size() >= 8) {
+                java.util.Collections.sort(moves);
+                motion = moves.get(moves.size() / 2); // median point movement this frame
                 MatOfPoint2f ma = new MatOfPoint2f(), mb = new MatOfPoint2f();
                 ma.fromList(ga);
                 mb.fromList(gb);
@@ -209,8 +222,8 @@ public class Tracker {
                     MatOfPoint2f src = new MatOfPoint2f(raw), dst = new MatOfPoint2f();
                     Core.perspectiveTransform(src, dst, H);
                     Point[] p = dst.toArray();
-                    if (sane(p)) { predicted = p; flowOk = true; }
-                    // keep only inliers for the next frame
+                    // reject wild jumps: corners can't fly far in one frame
+                    if (sane(p) && meanDist(p, raw) < size * 0.25) flowPred = p;
                     byte[] in = new byte[(int) inl.total()];
                     inl.get(0, 0, in);
                     List<Point> keep = new ArrayList<>();
@@ -225,27 +238,25 @@ public class Tracker {
             }
         }
 
-        // 2) Snap to real edges when visible
+        Point[] predicted = flowPred != null ? flowPred : copy(raw);
+
+        // 2) Snap toward the real paper edges when they are clearly visible
         boolean snapped = false;
-        double size = Math.sqrt(Math.max(1, area(predicted)));
-        List<Point[]> quads = detectQuads(gray, 0.02);
-        Point[] bestQ = null;
-        double bestD = Double.MAX_VALUE;
-        for (Point[] q : quads) {
-            Point[] aligned = alignTo(q, predicted);
-            double d = meanDist(aligned, predicted);
-            double ar = area(aligned) / Math.max(1, area(predicted));
-            if (d < bestD && ar > 0.75 && ar < 1.33) { bestD = d; bestQ = aligned; }
-        }
-        if (bestQ != null && bestD < Math.max(8, size * 0.10)) {
-            refine(gray, bestQ);
-            predicted = bestQ;
+        Point[] edge = findMatchingQuad(gray, predicted, size);
+        if (edge != null) {
+            refine(gray, edge);
+            double w = flowPred != null ? 0.5 : 1.0; // blend with flow to avoid jumps
+            for (int i = 0; i < 4; i++) {
+                predicted[i] = new Point(predicted[i].x + (edge[i].x - predicted[i].x) * w,
+                        predicted[i].y + (edge[i].y - predicted[i].y) * w);
+            }
             snapped = true;
         }
 
-        for (int i = 0; i < 4; i++) raw[i] = predicted[i];
+        // 3) Phone is still: ignore tiny changes so the sketch does not shimmer
+        boolean still = flowPred != null && motion < 0.35;
+        if (!still) for (int i = 0; i < 4; i++) raw[i] = predicted[i];
 
-        // 3) Smooth for display
         synchronized (this) {
             for (int i = 0; i < 4; i++) {
                 shown[i * 2] = (float) filters[i * 2].filter(raw[i].x, dt);
@@ -256,10 +267,34 @@ public class Tracker {
         // 4) Keep enough texture points around the area for the next frame
         if (prevPts == null || prevPts.rows() < 60 || frameNo % 8 == 0) seedPoints(gray);
 
-        if (snapped || flowOk) lostFrames = 0; else lostFrames++;
+        if (snapped || flowPred != null) lostFrames = 0; else lostFrames++;
         if (snapped) status("Locked to the paper edges. Trace away");
-        else if (flowOk) status("Tracking");
-        else if (lostFrames > 10) status("Lost the spot. Point back at it and hold steady");
+        else if (flowPred != null) status("Locked. Trace away");
+        else if (lostFrames > 15) status("Holding last spot. Point back at your paper");
+    }
+
+    /** Looks for the paper edges near where we expect them (on a smaller image, for speed). */
+    private Point[] findMatchingQuad(Mat gray, Point[] predicted, double size) {
+        Mat half = new Mat();
+        Imgproc.resize(gray, half, new Size(gray.cols() / 2.0, gray.rows() / 2.0), 0, 0, Imgproc.INTER_AREA);
+        List<Point[]> quads = detectQuadsIn(half, 0.02);
+        half.release();
+        Point[] best = null;
+        double bestD = Double.MAX_VALUE;
+        for (Point[] q : quads) {
+            for (Point p : q) { p.x *= 2; p.y *= 2; }
+            Point[] aligned = alignTo(q, predicted);
+            double d = meanDist(aligned, predicted);
+            double ar = area(aligned) / Math.max(1, area(predicted));
+            if (d < bestD && ar > 0.8 && ar < 1.25) { bestD = d; best = aligned; }
+        }
+        return (best != null && bestD < Math.max(6, size * 0.07)) ? best : null;
+    }
+
+    private static Point[] copy(Point[] a) {
+        Point[] r = new Point[a.length];
+        for (int i = 0; i < a.length; i++) r[i] = a[i].clone();
+        return r;
     }
 
     private void seedPoints(Mat gray) {
@@ -284,7 +319,9 @@ public class Tracker {
     private void releaseFlow() { prevPts = null; }
 
     // ---------------- detection ----------------
-    private List<Point[]> detectQuads(Mat gray, double minAreaFrac) {
+    private List<Point[]> detectQuads(Mat gray, double minAreaFrac) { return detectQuadsIn(gray, minAreaFrac); }
+
+    private List<Point[]> detectQuadsIn(Mat gray, double minAreaFrac) {
         List<Point[]> out = new ArrayList<>();
         Mat blur = new Mat(), edges = new Mat();
         Imgproc.GaussianBlur(gray, blur, new Size(5, 5), 0);
@@ -297,7 +334,7 @@ public class Tracker {
         edges.release();
         hier.release();
 
-        double minArea = imgW * imgH * minAreaFrac;
+        double minArea = gray.cols() * gray.rows() * minAreaFrac;
         for (MatOfPoint cnt : contours) {
             if (Math.abs(Imgproc.contourArea(cnt)) < minArea) continue;
             MatOfPoint2f c2 = new MatOfPoint2f(cnt.toArray());

@@ -51,7 +51,6 @@ import androidx.core.view.WindowInsetsCompat;
 import com.google.common.util.concurrent.ListenableFuture;
 
 import org.opencv.android.OpenCVLoader;
-import org.opencv.android.Utils;
 import org.opencv.core.Core;
 import org.opencv.core.Mat;
 import org.opencv.core.Size;
@@ -70,7 +69,8 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
     private SurfaceView surface;
     private OverlayView overlay;
     private TextView status;
-    private Button autoBtn, manualBtn, lockBtn, lineBtn, lightBtn;
+    private Button autoBtn, manualBtn, lockBtn, lineBtn, lightBtn, standBtn;
+    private boolean stand = false;
     private FrameLayout helpCard, samplesCard;
     private final androidx.activity.OnBackPressedCallback helpBack = new androidx.activity.OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() {
@@ -100,6 +100,9 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
     private final Paint sketchPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
     private final Paint candFill = new Paint(Paint.ANTI_ALIAS_FLAG), candLine = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float[] cornersTmp = new float[8];
+    private final Matrix lastWarp = new Matrix();
+    private Bitmap lastWarpSketch;
+    private boolean haveLastWarp = false;
 
     private ActivityResultLauncher<PickVisualMediaRequest> picker;
     private ActivityResultLauncher<String> permission;
@@ -154,6 +157,10 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         status.setBackground(pill(0xB3000000, 20));
         status.setText(cvOk ? "Starting camera…" : "Tracking engine failed to load. Please reinstall.");
         top.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        standBtn = button("Stand", v -> toggleStand());
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(dp(76), dp(44));
+        sp.leftMargin = dp(8);
+        top.addView(standBtn, sp);
         Button help = button("?", v -> showHelp(true));
         LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(dp(44), dp(44));
         hp.leftMargin = dp(8);
@@ -253,6 +260,17 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
             if (frameBmp == null || frameBmp.getWidth() != w || frameBmp.getHeight() != h) {
                 frameBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             }
+            // Tracking image first, straight from the camera buffer (no extra full-size copy)
+            buf.rewind();
+            Mat wrapped = new Mat(h, w, org.opencv.core.CvType.CV_8UC4, buf, stride);
+            Imgproc.resize(wrapped, small, new Size(w / 2.0, h / 2.0), 0, 0, Imgproc.INTER_AREA);
+            wrapped.release();
+            Imgproc.cvtColor(small, graySmall, Imgproc.COLOR_RGBA2GRAY);
+            if (rot == 90) Core.rotate(graySmall, gray, Core.ROTATE_90_CLOCKWISE);
+            else if (rot == 180) Core.rotate(graySmall, gray, Core.ROTATE_180);
+            else if (rot == 270) Core.rotate(graySmall, gray, Core.ROTATE_90_COUNTERCLOCKWISE);
+            else graySmall.copyTo(gray);
+
             buf.rewind();
             if (stride == w * 4) {
                 frameBmp.copyPixelsFromBuffer(buf);
@@ -264,15 +282,6 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
                 }
                 frameBmp.copyPixelsFromBuffer(ByteBuffer.wrap(packed));
             }
-
-            // Tracking image: half size, grey, upright
-            Utils.bitmapToMat(frameBmp, rgba);
-            Imgproc.resize(rgba, small, new Size(w / 2.0, h / 2.0), 0, 0, Imgproc.INTER_AREA);
-            Imgproc.cvtColor(small, graySmall, Imgproc.COLOR_RGBA2GRAY);
-            if (rot == 90) Core.rotate(graySmall, gray, Core.ROTATE_90_CLOCKWISE);
-            else if (rot == 180) Core.rotate(graySmall, gray, Core.ROTATE_180);
-            else if (rot == 270) Core.rotate(graySmall, gray, Core.ROTATE_90_COUNTERCLOCKWISE);
-            else graySmall.copyTo(gray);
 
             tracker.onFrame(gray);
             render(rot);
@@ -333,9 +342,17 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
                     dst[i * 2] = cornersTmp[j * 2] * m[0] + m[1];
                     dst[i * 2 + 1] = cornersTmp[j * 2 + 1] * m[0] + m[2];
                 }
-                if (warp.setPolyToPoly(src, 0, dst, 0, 4)) {
+                boolean finite = true;
+                for (float v : dst) if (Float.isNaN(v) || Float.isInfinite(v)) finite = false;
+                boolean ok = finite && warp.setPolyToPoly(src, 0, dst, 0, 4);
+                if (ok) {
+                    lastWarp.set(warp);
+                    lastWarpSketch = sk;
+                    haveLastWarp = true;
+                }
+                if (ok || (haveLastWarp && lastWarpSketch == sk)) {
                     sketchPaint.setAlpha(st == ST_SEARCH ? Math.min(sketchAlpha, 110) : sketchAlpha);
-                    c.drawBitmap(sk, warp, sketchPaint);
+                    c.drawBitmap(sk, ok ? warp : lastWarp, sketchPaint);
                 }
             }
         } finally {
@@ -487,6 +504,14 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
         } else {
             sketch = lineMode ? lineArt : original;
         }
+    }
+
+    /** Phone on a stand: freeze the sketch completely, zero movement. */
+    private void toggleStand() {
+        stand = !stand;
+        tracker.setFrozen(stand);
+        style(standBtn, stand);
+        toast(stand ? "Stand mode on. Sketch frozen. Keep the phone still" : "Stand mode off. Tracking again");
     }
 
     private void toggleTorch() {
@@ -663,7 +688,7 @@ public class MainActivity extends ComponentActivity implements Tracker.Listener,
                 "2.  Paper or book: point the camera so all 4 corners are on screen. The app finds the edges and locks by itself.",
                 "3.  Wall: tap Manual, drag the 4 corners where you want the drawing, then tap Lock.",
                 "4.  Use the slider to make the sketch lighter or darker, then trace it.",
-                "Tip: a phone stand gives the steadiest result. On a plain wall, stick 4 pieces of tape as a frame and use Auto fit."
+                "Tip: on a phone stand, tap Stand to freeze the sketch completely. On a plain wall, stick 4 pieces of tape as a frame and use Auto fit."
         };
         for (String s : steps) {
             TextView t = new TextView(this);
