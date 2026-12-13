@@ -1,0 +1,65 @@
+name: Build Football 3D APK
+
+on:
+  push:
+    branches: [football3d]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: football3d
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Accept SDK licenses
+        run: yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+
+      - name: Build APK
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: "0.1.${{ github.run_number }}"
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk Football3D.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Football3D-apk
+          path: android/Football3D.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: football3d-${{ github.run_number }}
+          name: Football 3D build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: false
+          files: android/Football3D.apk
+          body: |
+            Football 3D prototype. Download Football3D.apk on your Android phone and install it.
+            Built from ${{ github.sha }}.
+
+      - name: Publish APK to the football3d-apk branch
+        run: |
+          mkdir -p /tmp/apk && cp Football3D.apk /tmp/apk/ && cd /tmp/apk
+          git init -q -b football3d-apk
+          git add Football3D.apk
+          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "Football 3D APK, build ${{ github.run_number }}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" football3d-apk

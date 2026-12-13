@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Football 3D</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1730; touch-action: none;
+    user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+    font-family: Roboto, 'Segoe UI', Arial, sans-serif; color: #fff; }
+  #c { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  .hide { display: none !important; }
+
+  /* outlined chunky game text */
+  .ink { -webkit-text-stroke: 5px #3d2400; paint-order: stroke fill; }
+
+  .btn { appearance: none; border: 3px solid #9a5d00; border-radius: 16px; cursor: pointer;
+    background: linear-gradient(180deg, #fff38a 0%, #ffd60a 48%, #f3ab00 100%);
+    box-shadow: 0 6px 0 #8a5300, 0 12px 26px rgba(0,0,0,.45), inset 0 2px 0 rgba(255,255,255,.7);
+    color: #fff7d1; font-weight: 900; font-family: inherit; transition: transform .08s, box-shadow .08s; }
+  .btn:active, .btn.charging { transform: translateY(4px); box-shadow: 0 2px 0 #8a5300, 0 6px 14px rgba(0,0,0,.45), inset 0 2px 0 rgba(255,255,255,.7); }
+  .btn:disabled { filter: grayscale(.6) brightness(.8); }
+
+  /* menu */
+  #menu { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    padding: max(7vh, env(safe-area-inset-top)) 16px max(9vh, env(safe-area-inset-bottom));
+    background: linear-gradient(180deg, rgba(4,12,34,.55) 0%, rgba(4,12,34,0) 38%, rgba(4,12,34,0) 55%, rgba(4,12,34,.8) 100%); }
+  #title { text-align: center; font-weight: 900; font-style: italic; line-height: .9; letter-spacing: 1px;
+    font-size: min(15vw, 92px); -webkit-text-stroke: 6px #0a1f4d; paint-order: stroke fill; text-shadow: 0 6px 0 rgba(0,0,0,.35); }
+  #title span { color: #ffd83a; }
+  #title small { display: block; font-size: .24em; font-style: normal; letter-spacing: 4px; -webkit-text-stroke: 0; color: #cfe0ff; margin-top: 12px; text-shadow: 0 2px 4px rgba(0,0,0,.6); }
+  @media (orientation: landscape) {
+    #menu { align-items: flex-start; justify-content: center; gap: 9vh; padding-left: max(7vw, env(safe-area-inset-left));
+      background: linear-gradient(90deg, rgba(4,12,34,.78) 0%, rgba(4,12,34,.35) 42%, rgba(4,12,34,0) 62%); }
+    #title { text-align: left; font-size: min(10vw, 13vh, 88px); }
+    #menu > div:last-child { align-items: flex-start !important; }
+    #howto { text-align: left; }
+  }
+  #play { font-size: 46px; padding: 14px 0; width: min(78vw, 380px); }
+  #howto { margin-top: 14px; font-size: 13px; color: #cfe0ff; text-align: center; opacity: .85; text-shadow: 0 1px 3px #000; }
+
+  /* hud */
+  #hud { position: fixed; inset: 0; }
+  #topbar { position: absolute; top: max(12px, env(safe-area-inset-top)); left: 0; right: 0; display: flex; justify-content: center; gap: 10px; pointer-events: none; }
+  .chip { background: rgba(5,18,46,.78); border: 2px solid rgba(255,255,255,.16); border-radius: 12px; padding: 5px 14px;
+    display: flex; gap: 8px; align-items: baseline; font-weight: 900; font-size: 13px; letter-spacing: 1px; box-shadow: 0 4px 10px rgba(0,0,0,.3); }
+  .chip b { color: #ffd83a; font-size: 24px; letter-spacing: 0; }
+  #banner { position: absolute; top: 26%; left: 0; right: 0; text-align: center; pointer-events: none;
+    font-size: min(24vw, 160px); font-weight: 900; font-style: italic; color: #ffe94a; letter-spacing: 2px;
+    -webkit-text-stroke: 8px #3d2400; paint-order: stroke fill; text-shadow: 0 10px 0 rgba(0,0,0,.3);
+    transform: scale(0) rotate(-8deg); opacity: 0; transition: transform .4s cubic-bezier(.2,1.7,.4,1), opacity .2s; }
+  #banner.show { transform: scale(1) rotate(-4deg); opacity: 1; }
+  #hint { position: absolute; top: calc(max(12px, env(safe-area-inset-top)) + 56px); left: 50%; transform: translateX(-50%);
+    background: rgba(5,18,46,.7); padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 700; text-align: center;
+    white-space: nowrap; transition: opacity .5s; pointer-events: none; }
+  #hint.hide { display: block !important; opacity: 0; }
+
+  #joy { position: absolute; left: max(34px, env(safe-area-inset-left)); bottom: max(34px, env(safe-area-inset-bottom));
+    width: 130px; height: 130px; border-radius: 50%; background: rgba(255,255,255,.08); border: 3px solid rgba(255,255,255,.3);
+    pointer-events: none; opacity: .65; transition: opacity .15s; }
+  #joy.active { opacity: 1; }
+  #knob { position: absolute; left: 50%; top: 50%; width: 58px; height: 58px; border-radius: 50%; transform: translate(-50%, -50%);
+    background: radial-gradient(circle at 35% 30%, #ffffff, #c9d4e6); box-shadow: 0 4px 10px rgba(0,0,0,.4); }
+
+  #shoot { position: absolute; right: max(26px, env(safe-area-inset-right)); bottom: max(30px, env(safe-area-inset-bottom));
+    width: 116px; height: 116px; border-radius: 50%; font-size: 21px; letter-spacing: 1px; --p: 0; }
+  #shoot span { position: relative; z-index: 1; }
+  #shoot::before { content: ''; position: absolute; inset: -12px; border-radius: 50%;
+    background: conic-gradient(#ff4a2a calc(var(--p) * 1turn), rgba(255,255,255,.14) 0);
+    -webkit-mask: radial-gradient(circle, transparent 61%, #000 62%); mask: radial-gradient(circle, transparent 61%, #000 62%); }
+  #sprint.ink, #shoot.ink { -webkit-text-stroke-width: 4px; }
+  #sprint.ink { -webkit-text-stroke-width: 3px; }
+  #sprint { position: absolute; right: calc(max(26px, env(safe-area-inset-right)) + 134px); bottom: max(34px, env(safe-area-inset-bottom));
+    width: 78px; height: 78px; border-radius: 50%; font-size: 13px; letter-spacing: 1px;
+    background: linear-gradient(180deg, #7fb2ff 0%, #2f6bff 55%, #1c45c4 100%); border-color: #0e2c86;
+    box-shadow: 0 5px 0 #0e2c86, 0 10px 22px rgba(0,0,0,.45), inset 0 2px 0 rgba(255,255,255,.5); }
+  @media (orientation: portrait) {
+    #sprint { right: calc(max(26px, env(safe-area-inset-right)) + 19px); bottom: calc(max(30px, env(safe-area-inset-bottom)) + 140px); }
+  }
+  #sprint.on { transform: translateY(4px); box-shadow: 0 1px 0 #0e2c86, inset 0 2px 0 rgba(255,255,255,.5); }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud" class="hide">
+  <div id="topbar">
+    <div class="chip">GOALS <b id="goals">0</b></div>
+    <div class="chip">SHOTS <b id="shots">0</b></div>
+  </div>
+  <div id="hint">Drag on the left to run &nbsp;·&nbsp; Hold SHOOT for power</div>
+  <div id="banner">GOAL!</div>
+  <div id="joy"><div id="knob"></div></div>
+  <button id="sprint" class="btn ink">SPRINT</button>
+  <button id="shoot" class="btn ink"><span>SHOOT</span></button>
+</div>
+
+<div id="menu">
+  <div id="title">FOOTBALL <span>3D</span><small>STADIUM PROTOTYPE</small></div>
+  <div style="display:flex;flex-direction:column;align-items:center">
+    <button id="play" class="btn ink" disabled>Loading…</button>
+    <div id="howto">Run, dribble and shoot. Score as many goals as you can.</div>
+  </div>
+</div>
+
+<script src="game.js"></script>
+</body>
+</html>
