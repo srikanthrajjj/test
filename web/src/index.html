@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Street King: Fix My City</title>
+<style>
+  :root { --gold1: #ffe082; --gold2: #ffb300; --ink: #0b0f17; --glass: rgba(12,16,24,.62); --line: rgba(255,255,255,.14); }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0f17; color: #fff; touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent; font-family: Roboto, 'Segoe UI', Arial, sans-serif; }
+  #c { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  .hide { display: none !important; }
+  button { font-family: inherit; }
+  .glass { background: var(--glass); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); border: 1px solid var(--line); }
+  .cta { appearance: none; border: 0; border-radius: 18px; padding: 18px 0; width: 100%; font-size: 22px; font-weight: 900; letter-spacing: 3px; color: #1b1200;
+    background: linear-gradient(180deg, var(--gold1), var(--gold2)); box-shadow: 0 10px 30px rgba(255,179,0,.35), inset 0 1px 0 rgba(255,255,255,.7); transition: transform .1s; }
+  .cta:active { transform: scale(.97); }
+  .ghost { appearance: none; background: transparent; border: 1px solid var(--line); color: #fff; border-radius: 14px; padding: 14px 0; width: 100%; font-weight: 800; letter-spacing: 2px; font-size: 15px; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; font-weight: 800; font-size: 14px; }
+  .coin { width: 18px; height: 18px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff3b0, #ffc928 55%, #b77d00); display: inline-grid; place-items: center; color: #7a4a00; font-size: 11px; font-weight: 900; }
+  .coin::before { content: '₹'; }
+
+  /* loading */
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(circle at 50% 40%, #1c2433, #0b0f17); }
+  #loading .box { width: min(70vw, 320px); text-align: center; }
+  .brand { font-weight: 900; font-style: italic; letter-spacing: 1px; line-height: .9; }
+  .brand b { display: block; font-size: 46px; background: linear-gradient(180deg, #fff, #ffe082 60%, #ffb300); -webkit-background-clip: text; background-clip: text; color: transparent; filter: drop-shadow(0 4px 10px rgba(0,0,0,.5)); }
+  .brand small { display: block; margin-top: 8px; font-style: normal; font-size: 13px; letter-spacing: 6px; color: #fff; font-weight: 800; text-shadow: 0 2px 8px rgba(0,0,0,.75); }
+  .bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.12); overflow: hidden; margin-top: 26px; }
+  #loadFill { height: 100%; width: 0; background: linear-gradient(90deg, var(--gold1), var(--gold2)); transition: width .2s; }
+  #loadText { margin-top: 12px; font-size: 12px; color: #9fb3c8; letter-spacing: 2px; }
+
+  /* menu */
+  #menu { position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: space-between;
+    padding: max(14px, env(safe-area-inset-top)) 18px max(18px, env(safe-area-inset-bottom));
+    background: linear-gradient(180deg, rgba(8,10,16,.55) 0%, rgba(8,10,16,0) 26%, rgba(8,10,16,0) 52%, rgba(8,10,16,.88) 78%, rgba(8,10,16,.96) 100%); }
+  .topbar { display: flex; justify-content: space-between; align-items: center; }
+  .icon-btn { appearance: none; width: 42px; height: 42px; border-radius: 14px; color: #fff; font-size: 18px; display: grid; place-items: center; }
+  #menu .brand { text-align: center; margin-top: 2vh; }
+  #menu .brand b { font-size: min(13vw, 64px); }
+  .crown { display: block; font-size: 26px; margin-bottom: -4px; font-style: normal; }
+  .level { border-radius: 20px; padding: 16px; margin-bottom: 14px; }
+  .level .tag { font-size: 11px; letter-spacing: 3px; color: var(--gold2); font-weight: 900; }
+  .level h3 { margin: 6px 0 4px; font-size: 20px; }
+  .level p { margin: 0; font-size: 13px; color: #c5d2e0; line-height: 1.45; }
+  .stats { display: flex; gap: 10px; margin: 12px 0 14px; }
+  .stats div { flex: 1; border-radius: 14px; padding: 10px 12px; font-size: 11px; color: #9fb3c8; letter-spacing: 1px; font-weight: 700; }
+  .stats b { display: block; color: #fff; font-size: 18px; letter-spacing: 0; margin-top: 2px; }
+  .fine { text-align: center; font-size: 11px; color: #7f91a5; margin-top: 12px; }
+  .fine a { color: #c5d2e0; text-decoration: underline; }
+
+  /* hud */
+  #hud { position: fixed; inset: 0; pointer-events: none; }
+  .hudtop { position: absolute; top: max(10px, env(safe-area-inset-top)); left: 12px; right: 12px; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  #hudDist { font-size: 22px; font-weight: 900; text-shadow: 0 2px 6px rgba(0,0,0,.6); }
+  #hearts { display: flex; gap: 4px; margin-top: 4px; }
+  #hearts i { width: 22px; height: 8px; border-radius: 4px; background: rgba(255,255,255,.22); }
+  #hearts i.on { background: linear-gradient(90deg, #69f0ae, #00c853); }
+  #evi { flex: 0 1 170px; border-radius: 14px; padding: 7px 10px 8px; }
+  #evi .row { display: flex; justify-content: space-between; font-size: 11px; font-weight: 900; letter-spacing: 2px; color: #b3e5fc; }
+  #evi .track { height: 6px; border-radius: 3px; background: rgba(255,255,255,.15); margin-top: 5px; overflow: hidden; }
+  #eviFill { height: 100%; width: 0; background: linear-gradient(90deg, #4fc3f7, #0288d1); transition: width .25s; }
+  #evi.boss .row { color: #ffcc80; } #evi.boss #eviFill { background: linear-gradient(90deg, #ffb300, #ff6f00); }
+  .right { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+  #pauseBtn { pointer-events: auto; }
+  #popup { position: absolute; top: 24%; left: 0; right: 0; text-align: center; font-weight: 900; font-size: 26px; letter-spacing: 1px; text-shadow: 0 3px 10px rgba(0,0,0,.7); opacity: 0; }
+  #popup.show { animation: pop 1s ease-out forwards; }
+  @keyframes pop { 0% { opacity: 0; transform: scale(.6); } 15% { opacity: 1; transform: scale(1.08); } 70% { opacity: 1; transform: scale(1) translateY(-6px); } 100% { opacity: 0; transform: translateY(-20px); } }
+  #banner { position: absolute; top: 33%; left: 16px; right: 16px; text-align: center; border-radius: 20px; padding: 16px; opacity: 0; transform: translateY(10px); transition: opacity .25s, transform .25s; }
+  #banner.show { opacity: 1; transform: none; }
+  #banTitle { font-size: 30px; font-weight: 900; font-style: italic; }
+  #banSub { margin-top: 4px; font-size: 14px; color: #dbe6f0; }
+  #hint { position: fixed; left: 50%; top: calc(max(10px, env(safe-area-inset-top)) + 104px); transform: translateX(-50%); width: min(84vw, 360px); border-radius: 20px; padding: 16px 18px; text-align: center; pointer-events: none; }
+  #hintText { font-size: 16px; font-weight: 800; line-height: 1.35; }
+  .hand { height: 46px; margin: 0 auto 8px; width: 120px; position: relative; }
+  .hand::after { content: '👆'; position: absolute; left: 50%; top: 4px; font-size: 34px; transform: translateX(-50%); }
+  .hand.lr::after { animation: lr 1.2s ease-in-out infinite; }
+  .hand.up::after { animation: up 1s ease-in-out infinite; }
+  .hand.cam::after { content: '📸'; }
+  @keyframes lr { 0%,100% { transform: translateX(-120%); } 50% { transform: translateX(20%); } }
+  @keyframes up { 0% { transform: translate(-50%, 18px); opacity: .3; } 60% { transform: translate(-50%, -10px); opacity: 1; } 100% { transform: translate(-50%, -14px); opacity: 0; } }
+  #flash { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+  #flash.on { animation: fl .35s ease-out; }
+  @keyframes fl { 0% { opacity: .3; } 100% { opacity: 0; } }
+
+  /* sheets */
+  .sheet { position: fixed; inset: 0; display: flex; align-items: flex-end; justify-content: center; background: rgba(5,8,14,.55); }
+  .sheet .card { width: min(100%, 460px); border-radius: 26px 26px 0 0; padding: 22px 20px max(22px, env(safe-area-inset-bottom)); }
+  .sheet h2 { margin: 0; font-size: 26px; font-weight: 900; }
+  .sheet .sub { color: #c5d2e0; font-size: 14px; margin: 6px 0 14px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+  .grid div { border-radius: 14px; padding: 10px 12px; font-size: 11px; letter-spacing: 1px; color: #9fb3c8; font-weight: 700; background: rgba(255,255,255,.06); }
+  .grid b { display: block; color: #fff; font-size: 20px; letter-spacing: 0; margin-top: 2px; }
+  .stack { display: flex; flex-direction: column; gap: 10px; }
+  .badge { display: inline-block; margin-bottom: 10px; padding: 6px 10px; border-radius: 10px; background: rgba(0,200,83,.18); color: #69f0ae; font-weight: 800; font-size: 12px; letter-spacing: 1px; }
+
+  /* newspaper */
+  #news { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(5,8,14,.7); padding: 16px; }
+  .paper { width: min(92vw, 420px); max-height: 92vh; overflow: auto; background: #f4efe3; color: #1a1a1a; border-radius: 6px; padding: 16px 16px 18px; box-shadow: 0 30px 80px rgba(0,0,0,.6);
+    font-family: Georgia, 'Times New Roman', serif; transform: rotate(-1.2deg); animation: spin .6s cubic-bezier(.2,1.4,.4,1); }
+  @keyframes spin { from { transform: rotate(-200deg) scale(.2); opacity: 0; } to { transform: rotate(-1.2deg) scale(1); opacity: 1; } }
+  .mast { text-align: center; border-bottom: 3px double #1a1a1a; padding-bottom: 6px; }
+  .mast b { font-size: 26px; letter-spacing: 1px; font-family: 'Times New Roman', serif; }
+  .mast div { font-size: 10px; letter-spacing: 2px; text-transform: uppercase; margin-top: 2px; font-family: Roboto, Arial, sans-serif; }
+  .head { font-size: 30px; font-weight: 900; line-height: 1.05; margin: 12px 0 6px; font-family: Roboto, Arial, sans-serif; letter-spacing: -.5px; }
+  .deck { font-size: 15px; font-style: italic; margin-bottom: 10px; }
+  #newsPhoto { width: 100%; aspect-ratio: 16/10; object-fit: cover; filter: grayscale(.85) contrast(1.15); border: 1px solid #999; background: #ccc; }
+  .cap { font-size: 11px; color: #555; margin: 4px 0 10px; font-family: Roboto, Arial, sans-serif; }
+  .body { font-size: 13px; line-height: 1.5; column-count: 2; column-gap: 14px; }
+  .fict { font-size: 10px; color: #777; margin-top: 10px; font-family: Roboto, Arial, sans-serif; }
+  #newsBtn { margin-top: 14px; }
+
+  #credits .card { max-height: 80vh; overflow: auto; font-size: 13px; line-height: 1.5; color: #c5d2e0; }
+  #credits a { color: #ffe082; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="loading"><div class="box">
+  <div class="brand"><span class="crown">👑</span><b>STREET KING</b><small>FIX MY CITY</small></div>
+  <div class="bar"><div id="loadFill"></div></div>
+  <div id="loadText">LOADING THE CITY…</div>
+</div></div>
+
+<div id="menu" class="hide">
+  <div>
+    <div class="topbar">
+      <span class="pill glass"><span class="coin"></span><span id="menuWallet">0</span></span>
+      <button id="soundBtn" class="icon-btn glass">🔊</button>
+    </div>
+    <div class="brand"><span class="crown">👑</span><b>STREET KING</b><small>FIX MY CITY</small></div>
+  </div>
+  <div>
+    <div class="level glass">
+      <div class="tag">LEVEL 1 · POTHOLE ROAD</div>
+      <h3>Expose the contractor “Tender Tiger”</h3>
+      <p>Ride <b>next to</b> potholes to photograph them. Collect 8 reports to file an RTI, then chase his SUV and grab the files.</p>
+    </div>
+    <div class="stats"><div class="glass">BEST RIDE<b id="menuBest">0 m</b></div><div class="glass">CONTROLS<b style="font-size:13px;line-height:1.5">Swipe ← → ↑ ↓</b></div></div>
+    <button id="rideBtn" class="cta">RIDE</button>
+    <div class="fine">All characters and events are fictional · <a id="creditsBtn">Credits</a></div>
+  </div>
+</div>
+
+<div id="hud" class="hide">
+  <div class="hudtop">
+    <div><div id="hudDist">0 m</div><div id="hearts"></div></div>
+    <div id="evi" class="glass"><div class="row"><span id="eviLabel">EVIDENCE</span><span id="eviCount">0/8</span></div><div class="track"><div id="eviFill"></div></div></div>
+    <div class="right">
+      <span class="pill glass"><span class="coin"></span><span id="hudCoins">0</span></span>
+      <button id="pauseBtn" class="icon-btn glass">❚❚</button>
+    </div>
+  </div>
+  <div id="popup"></div>
+  <div id="banner" class="glass"><div id="banTitle"></div><div id="banSub"></div></div>
+</div>
+<div id="hint" class="glass hide"><div id="hintIcon" class="hand lr"></div><div id="hintText"></div></div>
+<div id="flash"></div>
+
+<div id="over" class="sheet hide"><div class="card glass">
+  <div id="oBusted" class="badge hide">🚨 TENDER TIGER BUSTED</div>
+  <h2>Ride over</h2>
+  <div class="sub" id="overReason"></div>
+  <div class="grid">
+    <div>DISTANCE<b id="oDist">0 m</b></div><div>COINS<b id="oCoins">₹0</b></div>
+    <div>POTHOLES REPORTED<b id="oEvi">0</b></div><div>NEAR MISSES<b id="oNear">0</b></div>
+  </div>
+  <div class="sub" style="margin-top:-4px">Best ride: <b id="oBest">0 m</b></div>
+  <div class="stack"><button id="againBtn" class="cta">RIDE AGAIN</button><button id="menuBtn" class="ghost">MENU</button></div>
+</div></div>
+
+<div id="pause" class="sheet hide"><div class="card glass">
+  <h2>Paused</h2><div class="sub">Take a breath. The traffic will wait.</div>
+  <div class="stack"><button id="resumeBtn" class="cta">RESUME</button><button id="quitBtn" class="ghost">MENU</button></div>
+</div></div>
+
+<div id="news" class="hide"><div>
+  <div class="paper">
+    <div class="mast"><b>The Bengaluru Citizen</b><div id="newsDate"></div></div>
+    <div class="head">₹4.2 CRORE POTHOLE SCAM EXPOSED</div>
+    <div class="deck">A citizen biker’s photos nail contractor “Tender Tiger”. The road will be relaid within 30 days.</div>
+    <img id="newsPhoto" alt="">
+    <div class="cap">The chase on the city’s worst road, caught on a rider’s camera.</div>
+    <div class="body">Residents had complained for months about the crater-filled stretch. Using geo-tagged photos filed through an RTI, a rider proved that the road was paid for twice and never fixed. Files recovered from the contractor’s SUV were handed to the anti-corruption bureau on Monday. Officials have ordered a full audit of all road tenders in the ward.</div>
+    <div class="fict">This newspaper, its story and every person and company in it are fictional.</div>
+  </div>
+  <button id="newsBtn" class="cta">KEEP RIDING</button>
+</div></div>
+
+<div id="credits" class="sheet hide"><div class="card glass">
+  <h2 style="color:#fff">Credits</h2>
+  <p>Motorcycle: “Motorcycle” from <a>grab3d.com</a> (CC0).</p>
+  <p>Traffic (CC BY 4.0, renamed and simplified): “Skoda Felicia w/ Basic Interior (1998 Facelift)” by SimonStrikesBack; “2015 Daihastu Cast Sport SAII LA250S” by SIU Car Garage; “Suzuki Carry Minivan” by ProPolyModels; “2014 Toyota Corolla E180 EU (with interior)” by Armored Wave; “MMC Generic Small SUV Car” by MMC Works; “Low Poly Mercedes-Benz Citaro 530” by giosassets. All from Sketchfab, licensed under CC BY 4.0 (creativecommons.org/licenses/by/4.0). Badges removed and parts changed by the Delta City project.</p>
+  <p>Auto rickshaw (recoloured), construction and concrete barriers: grab3d.com (CC0).</p>
+  <p>Rider: Microsoft Rocketbox avatar library, © 2020 Microsoft, MIT licence. Riding pose: Quaternius Universal Animation Library (CC0).</p>
+  <p>Road, pavement, wall, brick, shutter and glass textures: Poly Haven and ambientCG (CC0).</p>
+  <p>Game code, buildings, trees, signs and sounds: made for Street King.</p>
+  <button id="creditsClose" class="ghost">CLOSE</button>
+</div></div>
+
+<script src="game.js"></script>
+</body>
+</html>

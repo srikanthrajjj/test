@@ -1,0 +1,65 @@
+name: Build Street King APK
+
+on:
+  push:
+    branches: [street-king]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: street-king
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Accept SDK licenses
+        run: yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+
+      - name: Build APK
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: "1.0.${{ github.run_number }}"
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk StreetKing.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StreetKing-apk
+          path: android/StreetKing.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: street-king-${{ github.run_number }}
+          name: Street King build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: false
+          files: android/StreetKing.apk
+          body: |
+            Street King: Fix My City. Download StreetKing.apk on your Android phone and install it.
+            Built from ${{ github.sha }}.
+
+      - name: Publish APK to the street-king-apk branch
+        run: |
+          mkdir -p /tmp/apk && cp StreetKing.apk /tmp/apk/ && cd /tmp/apk
+          git init -q -b street-king-apk
+          git add StreetKing.apk
+          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "Street King APK, build ${{ github.run_number }}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" street-king-apk
