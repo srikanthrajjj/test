@@ -1,4 +1,4 @@
-name: Build Football 3D APK
+name: Build Floppy FC APK
 
 on:
   push:
@@ -32,34 +32,34 @@ jobs:
       - name: Build APK
         env:
           VERSION_CODE: ${{ github.run_number }}
-          VERSION_NAME: "0.1.${{ github.run_number }}"
+          VERSION_NAME: "1.0.${{ github.run_number }}"
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Football3D.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk FloppyFC.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Football3D-apk
-          path: android/Football3D.apk
+          name: FloppyFC-apk
+          path: android/FloppyFC.apk
 
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: football3d-${{ github.run_number }}
-          name: Football 3D build ${{ github.run_number }}
+          name: Floppy FC build ${{ github.run_number }}
           target_commitish: ${{ github.sha }}
           make_latest: false
-          files: android/Football3D.apk
+          files: android/FloppyFC.apk
           body: |
-            Football 3D prototype. Download Football3D.apk on your Android phone and install it.
+            Floppy FC. Download FloppyFC.apk on your Android phone and install it.
             Built from ${{ github.sha }}.
 
       - name: Publish APK to the football3d-apk branch
         run: |
-          mkdir -p /tmp/apk && cp Football3D.apk /tmp/apk/ && cd /tmp/apk
+          mkdir -p /tmp/apk && cp FloppyFC.apk /tmp/apk/ && cd /tmp/apk
           git init -q -b football3d-apk
-          git add Football3D.apk
-          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "Football 3D APK, build ${{ github.run_number }}"
+          git add FloppyFC.apk
+          git -c user.name=github-actions -c user.email=actions@github.com commit -qm "Floppy FC APK, build ${{ github.run_number }}"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" football3d-apk

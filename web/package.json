@@ -7,7 +7,9 @@
     "build": "node build.mjs"
   },
   "devDependencies": {
-    "three": "^0.187.0",
-    "esbuild": "^0.28.2"
+    "esbuild": "^0.28.2",
+    "mp4-muxer": "^5.2.2",
+    "planck": "^1.4.2",
+    "three": "^0.187.0"
   }
 }

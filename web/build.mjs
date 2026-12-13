@@ -5,5 +5,4 @@ const out = process.env.OUT_DIR || '../android/app/src/main/assets/game';
 mkdirSync(out, { recursive: true });
 await build({ entryPoints: ['src/main.js'], bundle: true, minify: true, format: 'iife', target: 'es2020', outfile: `${out}/game.js`, legalComments: 'none' });
 cpSync('src/index.html', `${out}/index.html`);
-cpSync('src/player.glb', `${out}/player.glb`);
 console.log('built ->', out);

@@ -1,26 +1,37 @@
-# Football 3D (prototype)
+# Floppy FC
 
-A 3D football game for Android. First step: a stadium, a pitch and one player you control.
+One-button floppy football for Android. Jump, kick, flop, score. A crazy new rule after every goal.
 
 ## Get the APK
-- Every push to this branch builds a new APK on GitHub Actions.
-- Download it from the **Releases** page (tag `football3d-<build number>`), or from the `football3d-apk` branch.
+- Every push to the `football3d` branch builds a new APK on GitHub Actions.
+- Download `FloppyFC.apk` from the **Releases** page (tag `football3d-<build number>`), or from the `football3d-apk` branch.
 - On the phone: open the file, allow "install unknown apps", install.
 
 ## How to play
-- Drag on the left side of the screen to run. The ball sticks to your feet when you touch it.
-- Hold **SHOOT** to charge power, let go to kick. Light aim help points shots at the goal you face.
-- Hold **SPRINT** to run faster.
-- Works in portrait and landscape.
+- **1 player:** tap anywhere. Your 2 red players jump and kick. Hold for a longer kick.
+- **2 players:** one phone. Left half is red, right half is blue.
+- **Perfect kick:** tap just as the ball reaches your foot for a rocket shot.
+- First to 5 goals wins.
 
-## What is inside
-- `web/`: the game, written with three.js. `src/main.js` is all the game code.
-- `web/src/player.glb`: the player model (Xbot from the three.js examples, made with Mixamo). It has idle, walk and run animations. The kick and celebration are added in code. The kit colours are painted in a shader, so you can drop in any other Mixamo style GLB as `player.glb`.
-- `android/`: a small Android app that shows the game full screen in a WebView. Fully offline.
+## Crazy rules (a new one after every goal)
+Classic, Moon Gravity, Giant Ball, Ice Pitch, Tiny Goals, Big Heads, Two Balls, Bouncy Castle.
+
+## Viral features
+- Slow-mo replay after every goal, with funny captions (OWN GOAL, ROCKET KICK, HEADER, ...).
+- **Share clip:** makes a vertical 9:16 MP4 (about 8 seconds) of the goal with the score and the game name on it.
+  Share it straight to Reels, TikTok, Shorts or WhatsApp, or save it to the gallery (Movies/FloppyFC).
+
+## Code
+- `web/src/physics.js`: the floppy players, ball, goals, CPU and crazy rules (planck.js, a Box2D port).
+- `web/src/actors.js`: the cartoon players (random hair, skin, moustache).
+- `web/src/stage.js`: the stadium.
+- `web/src/main.js`: game flow, controls, camera, replays and clip making.
+- `web/src/clip.js`: MP4 encoding (WebCodecs + mp4-muxer) and hand-off to Android.
+- `android/`: a small Android app that runs the game full screen. `ClipBridge.java` shares or saves clips.
 
 ## Change the game
 1. `cd web && npm install`
-2. Edit `web/src/main.js`
+2. Edit files in `web/src/`
 3. `npm run build` (copies the game into `android/app/src/main/assets/game`)
 4. Commit and push. GitHub builds the new APK.
 

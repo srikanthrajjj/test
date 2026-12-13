@@ -16,7 +16,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.WebViewAssetLoader;
 
-/** Hosts the three.js game (assets/game) full screen in a WebView. Works offline. */
+/** Hosts Floppy FC (assets/game, three.js + planck.js) full screen in a WebView. Works offline. */
 public class MainActivity extends Activity {
 
     private static final String GAME_URL = "https://appassets.androidplatform.net/assets/game/index.html";
@@ -53,6 +53,8 @@ public class MainActivity extends Activity {
                 return loader.shouldInterceptRequest(request.getUrl());
             }
         });
+
+        web.addJavascriptInterface(new ClipBridge(this), "FloppyBridge");
 
         setContentView(web);
         hideSystemBars();
